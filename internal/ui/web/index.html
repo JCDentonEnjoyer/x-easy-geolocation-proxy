@@ -1,0 +1,536 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <title>X-Easy Geoblocking Proxy</title>
+  <link rel="icon" type="image/svg+xml" href="/logo.svg">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <!-- Login Overlay -->
+  <div id="login-overlay" class="login-overlay hidden">
+    <div class="login-card">
+      <div class="brand-head">
+        <img src="/logo.svg" alt="" class="brand-logo" width="26" height="26">
+        <h1 class="brand-title">X-Easy Geoblocking Proxy</h1>
+      </div>
+      <p class="muted small mt-12">Enter your administrator password to manage traffic rules.</p>
+      <form id="login-form">
+        <label class="field">
+          <span>Password</span>
+          <input id="login-password" type="password" placeholder="Enter password" autocomplete="current-password" required>
+        </label>
+        <button type="submit" class="btn btn-primary full-width">Sign in</button>
+        <p id="login-error" class="error-text hidden"></p>
+      </form>
+    </div>
+  </div>
+
+  <!-- Main App -->
+  <div id="app" class="page-wrap hidden">
+    <div class="shell">
+      <header class="topbar">
+        <div class="brand-head">
+          <img src="/logo.svg" alt="" class="brand-logo" width="26" height="26">
+          <h1 class="brand-title">X-Easy Geoblocking Proxy</h1>
+        </div>
+
+        <div class="topbar-actions">
+          <label class="gate-switch" title="Pause or resume geo-blocking">
+            <input type="checkbox" id="master-enabled">
+            <span class="switch-track"></span>
+            <span id="master-status-label" class="gate-label is-on">Active</span>
+          </label>
+          <button id="logout-btn" class="btn btn-outline btn-sm hidden" type="button">Sign out</button>
+        </div>
+      </header>
+
+      <div class="shell-body">
+        <!-- Desktop Left Navigation Rail -->
+        <aside class="rail" aria-label="Primary navigation">
+          <nav class="rail-nav" role="tablist">
+            <button class="nav-item active" data-tab="geoblock" type="button">
+              <span>Global rules</span>
+            </button>
+            <button class="nav-item" data-tab="hosts" type="button">
+              <span>Host rules</span>
+              <span id="host-rules-count" class="nav-badge">0</span>
+            </button>
+            <button class="nav-item" data-tab="logs" type="button">
+              <span>Live log</span>
+            </button>
+            <button class="nav-item" data-tab="ips" type="button">
+              <span>IP lists</span>
+            </button>
+            <button class="nav-item" data-tab="settings" type="button">
+              <span>System</span>
+            </button>
+          </nav>
+
+          <div class="rail-meta">
+            <div class="rail-kv">
+              <span class="rail-k">Policy</span>
+              <span id="rail-policy" class="rail-v mono">Loading…</span>
+            </div>
+            <div class="rail-kv">
+              <span class="rail-k">Upstream</span>
+              <span id="rail-upstream" class="rail-v mono">–</span>
+            </div>
+            <div class="rail-kv">
+              <span class="rail-k">GeoIP build</span>
+              <span id="rail-geoip" class="rail-v mono">–</span>
+            </div>
+          </div>
+        </aside>
+
+        <!-- Main Workspace -->
+        <main class="workspace">
+          <!-- Perimeter Traffic Ledger -->
+          <div class="ledger" aria-label="Traffic counters">
+            <div class="ledger-cell">
+              <span class="ledger-label"><span class="pip pip-ok" aria-hidden="true"></span>Allowed</span>
+              <span class="ledger-val mono" id="stat-allowed">0</span>
+            </div>
+            <div class="ledger-cell">
+              <span class="ledger-label"><span class="pip pip-danger" aria-hidden="true"></span>Blocked</span>
+              <span class="ledger-val mono" id="stat-blocked">0</span>
+            </div>
+            <div class="ledger-cell">
+              <span class="ledger-label"><span class="pip pip-warn" aria-hidden="true"></span>ACME bypass</span>
+              <span class="ledger-val mono" id="stat-acme">0</span>
+            </div>
+            <div class="ledger-cell">
+              <span class="ledger-label"><span class="pip pip-taupe" aria-hidden="true"></span>Active connections</span>
+              <span class="ledger-val mono" id="stat-active">0</span>
+            </div>
+          </div>
+
+          <div id="no-auth-banner" class="notice-bar hidden">
+            No password is set. Add <code>ADMIN_PASSWORD</code> in <code>docker-compose.yml</code> to require sign-in.
+          </div>
+          <div id="default-pw-banner" class="notice-bar notice-warn hidden">
+            Default password <code>changeme</code> is active. Set a strong <code>ADMIN_PASSWORD</code> in <code>docker-compose.yml</code>.
+          </div>
+
+          <!-- Sticky Unsaved Changes Bar -->
+          <div id="save-bar" class="save-bar hidden">
+            <span class="save-bar-text">Unsaved changes</span>
+            <div class="btn-group">
+              <button id="discard-btn" class="btn btn-outline btn-sm" type="button">Discard</button>
+              <button id="save-btn" class="btn btn-primary btn-sm" type="button">Save changes</button>
+            </div>
+          </div>
+
+          <div class="content">
+            <!-- TAB 1: GLOBAL RULES -->
+            <section id="tab-geoblock" class="tab-panel active">
+              <div class="section">
+                <div class="section-head">
+                  <h2>Default policy mode</h2>
+                  <span class="muted small">Applies to any host without a specific host rule</span>
+                </div>
+                <div class="mode-grid">
+                  <label class="mode-option" id="mode-allowlist-card">
+                    <input type="radio" name="geo-mode" value="allowlist">
+                    <div>
+                      <div class="mode-title">Allowlist</div>
+                      <div class="muted small">Forward only selected countries and block all others.</div>
+                    </div>
+                  </label>
+                  <label class="mode-option" id="mode-blocklist-card">
+                    <input type="radio" name="geo-mode" value="blocklist">
+                    <div>
+                      <div class="mode-title">Blocklist</div>
+                      <div class="muted small">Forward all countries except the ones selected below.</div>
+                    </div>
+                  </label>
+                </div>
+              </div>
+
+              <div class="section">
+                <div class="section-head">
+                  <h2 id="countries-heading">Allowed countries</h2>
+                  <div class="preset-row">
+                    <button class="btn btn-chip" data-preset="GB" type="button">UK (GB)</button>
+                    <button class="btn btn-chip" data-preset="UK_EU" type="button">UK + EU</button>
+                    <button class="btn btn-chip" data-preset="EU" type="button">EU (27)</button>
+                    <button class="btn btn-chip" data-preset="DACH" type="button">DACH</button>
+                    <button class="btn btn-chip" data-preset="US" type="button">US</button>
+                    <button class="btn btn-chip btn-chip-danger" data-preset="CLEAR" type="button">Clear</button>
+                  </div>
+                </div>
+
+                <div id="selected-countries" class="chips-wrap"></div>
+
+                <div class="search-row">
+                  <input id="country-search" type="search" placeholder="Filter by country name or ISO code (e.g. United Kingdom, GB, DE)…">
+                </div>
+                <div id="country-list" class="country-grid"></div>
+              </div>
+
+              <div class="section">
+                <div class="section-head">
+                  <h2>Exceptions and Let's Encrypt</h2>
+                </div>
+                <div class="toggle-list">
+                  <label class="toggle-row">
+                    <div>
+                      <div class="toggle-title">Allow Let's Encrypt HTTP-01 on port 80</div>
+                      <div class="muted small">Always forwards GET and HEAD requests to <code>/.well-known/acme-challenge/&lt;token&gt;</code> so certificates renew reliably.</div>
+                    </div>
+                    <input type="checkbox" id="cfg-allow-le">
+                  </label>
+
+                  <label class="toggle-row">
+                    <div>
+                      <div class="toggle-title">Allow Let's Encrypt TLS-ALPN-01 on port 443</div>
+                      <div class="muted small">Only for proxies that strictly enforce <code>acme-tls/1</code> (such as Caddy or Traefik). <span class="warn-inline">Keep off for Nginx and NPM</span>, which use HTTP-01 on port 80.</div>
+                    </div>
+                    <input type="checkbox" id="cfg-allow-le-tls">
+                  </label>
+
+                  <label class="toggle-row">
+                    <div>
+                      <div class="toggle-title">Allow private and LAN IP ranges</div>
+                      <div class="muted small">Permits local networks (<code>10.0.0.0/8</code>, <code>172.16.0.0/12</code>, <code>192.168.0.0/16</code>, loopback, and Tailscale <code>100.64.0.0/10</code>).</div>
+                    </div>
+                    <input type="checkbox" id="cfg-allow-private">
+                  </label>
+
+                  <label class="toggle-row">
+                    <div>
+                      <div class="toggle-title">Allow unmapped public IPs</div>
+                      <div class="muted small">Forward public IPs that do not match any country record in the GeoIP database.</div>
+                    </div>
+                    <input type="checkbox" id="cfg-allow-unknown">
+                  </label>
+                </div>
+              </div>
+
+              <div class="section">
+                <div class="section-head">
+                  <h2>Test a rule</h2>
+                  <span class="muted small">Checks against your saved configuration</span>
+                </div>
+                <div id="test-unsaved-note" class="unsaved-hint hidden">
+                  You have unsaved changes — click <strong>Save changes</strong> first to include them in this test.
+                </div>
+                <div class="tester-grid">
+                  <input id="test-ip-input" type="text" placeholder="IP address (blank = your IP)">
+                  <input id="test-host-input" type="text" placeholder="Host (optional, e.g. app01.example.com)">
+                  <input id="test-path-input" type="text" placeholder="Path (optional, e.g. /.well-known/acme-challenge/abc)">
+                  <div class="btn-group">
+                    <button id="test-ip-btn" class="btn btn-primary" type="button">Test IP</button>
+                    <button id="test-acme-btn" class="btn btn-outline" type="button" title="Simulate a Let's Encrypt HTTP-01 request from a US IP">Test ACME</button>
+                  </div>
+                </div>
+                <div id="test-ip-result" class="test-result hidden"></div>
+              </div>
+            </section>
+
+            <!-- TAB 2: HOST RULES -->
+            <section id="tab-hosts" class="tab-panel">
+              <div id="host-editor-section" class="section host-editor-panel hidden">
+                <div class="section-head">
+                  <h2 id="host-form-title">New host rule</h2>
+                  <span class="muted small">Matches HTTP Host headers and HTTPS TLS SNI · saves immediately</span>
+                </div>
+                <p class="lead">
+                  Override the default countries for specific hostnames or wildcards. Enter multiple hosts separated by commas; exact hosts take priority over wildcards.
+                </p>
+
+                <div class="host-form-grid">
+                  <label class="field">
+                    <span>Rule name (optional)</span>
+                    <input id="hr-name-input" type="text" placeholder="e.g. Internal apps">
+                  </label>
+                  <label class="field">
+                    <span>Hostnames (comma-separated)</span>
+                    <input id="hr-host-input" type="text" placeholder="app01.example.com, app02.example.com, *.internal.example.com">
+                  </label>
+                  <label class="field">
+                    <span>Mode</span>
+                    <select id="hr-mode-select">
+                      <option value="allowlist">Allowlist (only listed countries)</option>
+                      <option value="blocklist">Blocklist (block listed countries)</option>
+                      <option value="bypass">Bypass (allow all countries)</option>
+                    </select>
+                  </label>
+                </div>
+
+                <div id="hr-countries-section" class="mt-16">
+                  <div class="hr-countries-head">
+                    <div class="field">
+                      <span>Countries for this rule</span>
+                    </div>
+                    <div class="preset-row">
+                      <button class="btn btn-chip" data-hr-preset="GB" type="button">UK (GB)</button>
+                      <button class="btn btn-chip" data-hr-preset="UK_EU" type="button">UK + EU</button>
+                      <button class="btn btn-chip" data-hr-preset="EU" type="button">EU (27)</button>
+                      <button class="btn btn-chip" data-hr-preset="DACH" type="button">DACH</button>
+                      <button class="btn btn-chip" data-hr-preset="US" type="button">US</button>
+                      <button class="btn btn-chip btn-chip-danger" data-hr-preset="CLEAR" type="button">Clear</button>
+                    </div>
+                  </div>
+                  <div id="hr-selected-chips" class="chips-wrap mt-8"></div>
+                  <div class="search-row">
+                    <input id="hr-country-search" type="search" placeholder="Filter countries to toggle (e.g. GB, DE, US)…">
+                  </div>
+                  <div id="hr-country-grid" class="country-grid country-grid-compact"></div>
+                </div>
+
+                <div class="btn-group mt-16">
+                  <button id="hr-submit-btn" class="btn btn-primary" type="button">Save host rule</button>
+                  <button id="hr-cancel-btn" class="btn btn-outline" type="button">Cancel</button>
+                </div>
+              </div>
+
+              <div class="section">
+                <div class="section-head">
+                  <div>
+                    <h2>Configured host rules</h2>
+                    <div class="muted small">Precedence: exact host, then wildcard, then global · changes apply immediately</div>
+                  </div>
+                  <button id="hr-new-btn" class="btn btn-primary btn-sm" type="button">+ New host rule</button>
+                </div>
+                <div id="host-rules-list" class="host-rules-list"></div>
+              </div>
+            </section>
+
+            <!-- TAB 3: LIVE LOG -->
+            <section id="tab-logs" class="tab-panel">
+              <div class="section">
+                <div class="section-head">
+                  <div>
+                    <h2>Live traffic log</h2>
+                    <div class="muted small" id="log-limit-label">In-memory ring buffer holding the last 500 events</div>
+                  </div>
+                  <div class="btn-group">
+                    <button id="toggle-refresh-btn" class="btn btn-outline btn-sm" type="button">Pause</button>
+                    <button id="reset-stats-btn" class="btn btn-outline btn-sm" type="button">Clear log</button>
+                  </div>
+                </div>
+
+                <div class="log-toolbar">
+                  <input id="log-search-input" type="search" placeholder="Filter by IP, host, path, country, or reason…">
+                  <div class="filter-pills">
+                    <button class="pill active" data-log-filter="all" type="button">All</button>
+                    <button class="pill" data-log-filter="allowed" type="button">Allowed</button>
+                    <button class="pill" data-log-filter="blocked" type="button">Blocked</button>
+                    <button class="pill" data-log-filter="bypass_acme" type="button">ACME</button>
+                  </div>
+                </div>
+
+                <div id="top-countries-bar" class="top-countries hidden"></div>
+
+                <div class="table-wrap">
+                  <table class="log-table">
+                    <thead>
+                      <tr>
+                        <th>Time</th>
+                        <th>Action</th>
+                        <th>Port</th>
+                        <th>Client IP</th>
+                        <th>Country</th>
+                        <th>Host / SNI</th>
+                        <th>Reason</th>
+                        <th class="col-act"></th>
+                      </tr>
+                    </thead>
+                    <tbody id="logs-tbody">
+                      <tr><td colspan="8" class="muted center">No traffic recorded yet.</td></tr>
+                    </tbody>
+                  </table>
+                </div>
+
+                <div id="logs-mobile-list" class="log-mobile-list">
+                  <div class="log-m-item muted center small">No traffic recorded yet.</div>
+                </div>
+              </div>
+            </section>
+
+            <!-- TAB 4: IP LISTS -->
+            <section id="tab-ips" class="tab-panel">
+              <div class="section">
+                <div class="two-col">
+                  <div>
+                    <div class="section-head">
+                      <h2>IP allowlist</h2>
+                      <span class="muted small">Always allowed · saves immediately</span>
+                    </div>
+                    <p class="lead">Single IPs or CIDRs (e.g. <code>203.0.113.10</code> or <code>198.51.100.0/24</code>). Overrides country and host rules.</p>
+                    <div class="input-add-row">
+                      <input id="allow-ip-input" type="text" placeholder="IP or CIDR">
+                      <button id="allow-ip-add" class="btn btn-primary" type="button">Add</button>
+                    </div>
+                    <ul id="allowed-ip-list" class="ip-list"></ul>
+                  </div>
+
+                  <div>
+                    <div class="section-head">
+                      <h2>IP blocklist</h2>
+                      <span class="muted small">Always blocked · saves immediately</span>
+                    </div>
+                    <p class="lead">Single IPs or CIDRs permanently blocked regardless of country, LAN, or host bypass rules.</p>
+                    <div class="input-add-row">
+                      <input id="block-ip-input" type="text" placeholder="IP or CIDR">
+                      <button id="block-ip-add" class="btn btn-danger" type="button">Add</button>
+                    </div>
+                    <ul id="blocked-ip-list" class="ip-list"></ul>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <!-- TAB 5: SYSTEM -->
+            <section id="tab-settings" class="tab-panel">
+              <div class="section">
+                <div class="section-head">
+                  <h2>Upstream reverse proxy</h2>
+                  <span class="muted small">Nginx, NPM, Traefik, Caddy, HAProxy</span>
+                </div>
+
+                <div class="explain-box">
+                  <strong>What goes here?</strong> Enter the host and ports of the reverse proxy that should receive allowed traffic:
+                  <ul>
+                    <li><strong>Shared Docker network (recommended):</strong> Attach both containers to one Docker network, remove public <code>80</code>/<code>443</code>/<code>8080</code>/<code>8443</code> ports from your reverse proxy, and enter its container name (e.g. <code>nginx-proxy-manager</code>) with ports <code>80</code> and <code>443</code>.</li>
+                    <li><strong>Same Docker host (default):</strong> Keep <code>host.docker.internal</code> on ports <code>8080</code> (HTTP) and <code>8443</code> (HTTPS), remap your reverse proxy to <code>8080:80</code> and <code>8443:443</code>, and ensure your external firewall does not expose <code>8080</code>/<code>8443</code>.</li>
+                    <li><strong>Separate server:</strong> Enter the server LAN IP (e.g. <code>192.168.1.50</code>) and its HTTP/HTTPS ports.</li>
+                  </ul>
+                </div>
+
+                <div class="form-grid">
+                  <label class="field">
+                    <span>Upstream host, container, or IP</span>
+                    <input id="cfg-upstream-host" type="text" placeholder="host.docker.internal">
+                  </label>
+                  <label class="field">
+                    <span>HTTP port</span>
+                    <input id="cfg-upstream-http" type="number" min="1" max="65535" value="8080">
+                  </label>
+                  <label class="field">
+                    <span>HTTPS port</span>
+                    <input id="cfg-upstream-https" type="number" min="1" max="65535" value="8443">
+                  </label>
+                </div>
+                <div class="mt-12">
+                  <button id="test-upstream-btn" class="btn btn-outline" type="button">Test upstream connectivity</button>
+                </div>
+                <div id="upstream-test-result" class="test-result hidden"></div>
+
+                <details class="setup-details mt-16">
+                  <summary class="setup-summary">
+                    <span class="setup-summary-title">Setup guide for an existing reverse proxy</span>
+                    <span class="muted small">4 steps without port 80/443 conflicts</span>
+                  </summary>
+                  <ol class="setup-steps">
+                    <li>
+                      <span class="step-badge">1</span>
+                      <div><strong>Deploy X-Easy Geoblocking Proxy with ports 80 and 443 commented out</strong> in your Docker Compose or Portainer stack so only UI port <code>8181</code> is active while your existing reverse proxy stays online.</div>
+                    </li>
+                    <li>
+                      <span class="step-badge">2</span>
+                      <div><strong>Configure your rules here</strong> — pick your countries, add any host overrides, and set Upstream to either your reverse proxy's container name on a shared Docker network (<code>80</code>/<code>443</code>) or <code>host.docker.internal</code> on <code>8080</code>/<code>8443</code>.</div>
+                    </li>
+                    <li>
+                      <span class="step-badge">3</span>
+                      <div><strong>Free ports 80 and 443 on your reverse proxy</strong> — either remove its public <code>80</code>/<code>443</code> port mappings on a shared Docker network (recommended) or remap them to <code>8080:80</code> and <code>8443:443</code>, then redeploy and click <strong>Test upstream connectivity</strong> above.</div>
+                    </li>
+                    <li>
+                      <span class="step-badge">4</span>
+                      <div><strong>Uncomment <code>80:80</code> and <code>443:443</code></strong> in your X-Easy Geoblocking Proxy stack and redeploy. All incoming HTTP and HTTPS traffic now flows through X-Easy Geoblocking Proxy.</div>
+                    </li>
+                  </ol>
+                </details>
+              </div>
+
+              <div class="section">
+                <div class="section-head">
+                  <h2>Proxy behavior</h2>
+                </div>
+                <div class="form-grid-2">
+                  <label class="field">
+                    <span>Blocked HTTP action (port 80)</span>
+                    <select id="cfg-block-action">
+                      <option value="drop">Drop connection silently (default)</option>
+                      <option value="403">Return HTTP 403 Forbidden</option>
+                    </select>
+                  </label>
+                  <label class="field">
+                    <span>Upstream PROXY Protocol (port 443)</span>
+                    <select id="cfg-proxy-proto">
+                      <option value="off">Off (default — works with any reverse proxy)</option>
+                      <option value="v1">PROXY Protocol v1 (requires proxy_protocol upstream)</option>
+                      <option value="v2">PROXY Protocol v2 (requires proxy_protocol upstream)</option>
+                    </select>
+                  </label>
+                </div>
+                <div class="toggle-list mt-12">
+                  <label class="toggle-row">
+                    <div>
+                      <div class="toggle-title">Trust X-Forwarded-For and X-Real-IP headers</div>
+                      <div class="muted small">Enable only if a trusted proxy such as Cloudflare sits in front of X-Easy Geoblocking Proxy.</div>
+                    </div>
+                    <input type="checkbox" id="cfg-trust-headers">
+                  </label>
+                </div>
+              </div>
+
+              <div class="section">
+                <div class="section-head">
+                  <h2>GeoIP database</h2>
+                  <span class="muted small">MMDB (IPv4 and IPv6)</span>
+                </div>
+                <div id="geoip-status-box" class="geoip-meta">Loading database status…</div>
+
+                <div class="toggle-list mt-12">
+                  <label class="toggle-row">
+                    <div>
+                      <div class="toggle-title">Weekly automatic database update</div>
+                      <div class="muted small">Checks weekly for updated free Country MMDB files (DB-IP Lite publishes monthly, with IPLocate fallback).</div>
+                    </div>
+                    <input type="checkbox" id="cfg-geoip-auto">
+                  </label>
+                </div>
+
+                <label class="field mt-12">
+                  <span>Custom download URL (optional — .mmdb, .mmdb.gz, or .tar.gz)</span>
+                  <input id="cfg-geoip-url" type="url" placeholder="Leave blank for automatic DB-IP Lite / IPLocate downloads">
+                </label>
+
+                <div class="btn-group mt-16">
+                  <button id="geoip-update-btn" class="btn btn-primary" type="button">Update database</button>
+                  <label class="btn btn-outline file-btn">
+                    Upload .mmdb file
+                    <input id="geoip-upload-input" type="file" accept=".mmdb,.gz,.tgz" hidden>
+                  </label>
+                </div>
+              </div>
+            </section>
+          </div>
+        </main>
+      </div>
+
+      <footer class="shell-footer">
+        <span>X-Easy Geoblocking Proxy</span>
+        <span>IP geolocation by <a href="https://db-ip.com" target="_blank" rel="noopener noreferrer">DB-IP</a> (CC BY 4.0)</span>
+      </footer>
+    </div>
+
+    <!-- Mobile Fixed Bottom Navigation -->
+    <nav class="mobile-nav" aria-label="Mobile navigation">
+      <button class="mobile-nav-btn active" data-tab="geoblock" type="button">Global</button>
+      <button class="mobile-nav-btn" data-tab="hosts" type="button">Hosts <span id="host-rules-count-mobile" class="mobile-nav-count"></span></button>
+      <button class="mobile-nav-btn" data-tab="logs" type="button">Log</button>
+      <button class="mobile-nav-btn" data-tab="ips" type="button">IPs</button>
+      <button class="mobile-nav-btn" data-tab="settings" type="button">System</button>
+    </nav>
+
+    <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+  </div>
+
+  <script src="/countries.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>

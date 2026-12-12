@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" role="img" aria-label="X-Easy Logo">
+  <defs>
+    <!-- Mathematically exact faceted crystal arm (top-left quadrant, mirrored cleanly into all 4 arms) -->
+    <g id="arm" stroke="#100F0E" stroke-width="6" stroke-linejoin="miter" stroke-miterlimit="6">
+      <polygon points="84,84 172,84 160,124 124,124" fill="#7B6F64"/>
+      <polygon points="84,84 124,124 124,160 84,172" fill="#4A423B"/>
+      <polygon points="172,84 256,168 160,124" fill="#4A423B"/>
+      <polygon points="84,172 124,160 168,256" fill="#4A423B"/>
+      <polygon points="124,124 160,124 164,164 124,160" fill="#F5EFE2"/>
+      <polygon points="160,124 256,168 212,212 164,164" fill="#F5EFE2"/>
+      <polygon points="124,160 164,164 212,212 168,256" fill="#7B6F64"/>
+    </g>
+  </defs>
+
+  <!-- Matte Espresso-Black 1:1 Canvas -->
+  <rect width="512" height="512" fill="#100F0E"/>
+
+  <!-- 4 Symmetrical Faceted Arms -->
+  <use href="#arm"/>
+  <use href="#arm" transform="translate(512,0) scale(-1,1)"/>
+  <use href="#arm" transform="translate(0,512) scale(1,-1)"/>
+  <use href="#arm" transform="translate(512,512) scale(-1,-1)"/>
+
+  <!-- Center Vivid Burnt-Orange Faceted Diamond Core -->
+  <g stroke="#100F0E" stroke-width="6" stroke-linejoin="miter" stroke-miterlimit="6">
+    <polygon points="256,168 344,256 256,344 168,256" fill="#DF6A24"/>
+    <polygon points="256,168 292,220 256,256 220,220" fill="#EC7A34"/>
+    <polygon points="344,256 292,292 256,256 292,220" fill="#D45F1C"/>
+    <polygon points="256,344 220,292 256,256 292,292" fill="#C45314"/>
+    <polygon points="168,256 220,220 256,256 220,292" fill="#DF6A24"/>
+    <line x1="256" y1="168" x2="256" y2="344"/>
+    <line x1="168" y1="256" x2="344" y2="256"/>
+  </g>
+</svg>

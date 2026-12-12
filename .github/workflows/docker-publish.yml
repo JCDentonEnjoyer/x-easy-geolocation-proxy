@@ -1,0 +1,101 @@
+name: Build & Publish Docker Image (GHCR)
+
+on:
+  push:
+    branches: ["main"]
+    tags: ["v*.*.*"]
+  pull_request:
+    branches: ["main"]
+  schedule:
+    # Rebuild monthly on the 3rd at 04:00 UTC so the bundled DB-IP Lite GeoIP database stays fresh
+    - cron: "0 4 3 * *"
+  workflow_dispatch:
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository }}
+
+jobs:
+  test:
+    name: Go Vet & Race Test Suite
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+          cache: true
+
+      - name: Fetch GeoIP MMDB for integration & security tests
+        run: |
+          YM=$(date -u +%Y-%m)
+          PREV_YM=$(awk -v y="$(date -u +%Y)" -v m="$(date -u +%m)" 'BEGIN { m=m+0; if (m==1) printf "%04d-12", y-1; else printf "%04d-%02d", y, m-1 }')
+          (
+            curl -fsSL --retry 2 --max-time 60 "https://download.db-ip.com/free/dbip-country-lite-${YM}.mmdb.gz" | gunzip > /tmp/default-geoip.mmdb ||
+            curl -fsSL --retry 2 --max-time 60 "https://download.db-ip.com/free/dbip-country-lite-${PREV_YM}.mmdb.gz" | gunzip > /tmp/default-geoip.mmdb ||
+            curl -fsSL --retry 2 --max-time 60 "https://github.com/iplocate/ip-address-databases/raw/main/ip-to-country/ip-to-country.mmdb" -o /tmp/default-geoip.mmdb
+          )
+          test -s /tmp/default-geoip.mmdb
+
+      - name: Run go vet and full -race test suite
+        env:
+          TEST_GEOIP_DB: /tmp/default-geoip.mmdb
+        run: |
+          go vet ./...
+          go test -v -race ./...
+
+  publish:
+    name: Build & Push Multi-Arch Image
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up QEMU (for linux/arm64)
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract Docker metadata (tags & OCI labels)
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=sha,prefix=sha-
+          labels: |
+            org.opencontainers.image.title=X-Easy Geoblocking Proxy
+            org.opencontainers.image.description=Lightweight self-hosted HTTP/HTTPS Geo-blocking proxy with Web UI and automatic Let's Encrypt bypass
+            org.opencontainers.image.licenses=MIT
+
+      - name: Build and push multi-arch Docker image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: ${{ github.event_name != 'pull_request' }}
+          build-args: |
+            SKIP_TESTS=true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

@@ -1,0 +1,15 @@
+# Build artifacts & Docker archives
+*.tar
+*.tar.gz
+*.tgz
+dist/
+
+# Local runtime state & GeoIP data
+data/
+*.mmdb
+*.tmp
+
+# Local tooling / OS files
+.agents/
+.DS_Store
+Thumbs.db

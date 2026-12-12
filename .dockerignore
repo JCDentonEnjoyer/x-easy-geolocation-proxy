@@ -1,0 +1,13 @@
+.git
+.github
+.gitignore
+.agents/
+assets/
+data/
+dist/
+*.tar
+*.tar.gz
+*.tgz
+*.md
+LICENSE
+docker-compose.yml

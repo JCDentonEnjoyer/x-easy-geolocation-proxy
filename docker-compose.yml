@@ -1,0 +1,47 @@
+services:
+  x-easy-geolocation-proxy:
+    image: ghcr.io/jcdentonenjoyer/x-easy-geolocation-proxy:latest
+    container_name: x-easy-geolocation-proxy
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp:size=128M,noexec,nosuid
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+      - DAC_OVERRIDE
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      # Step 1: Start with 80 & 443 commented out so your existing reverse proxy stays online while you configure the UI.
+      # Step 4: After freeing ports 80 & 443 on your reverse proxy, uncomment these two lines and redeploy:
+      # - "80:80"     # HTTP  -> Geo-filtered reverse proxy to upstream (with Let's Encrypt bypass)
+      # - "443:443"   # HTTPS -> Layer-4 TLS passthrough to upstream (upstream keeps all SSL certs)
+      - "8181:8181"   # Web UI (keep LAN/VPN-only; do NOT forward port 8181 on your router/firewall)
+    extra_hosts:
+      - "host.docker.internal:host-gateway"   # Resolves to the Docker host on Linux & Docker Desktop
+    environment:
+      # Preconfigured for a reverse proxy (e.g. Nginx Proxy Manager) on the same Docker host mapped to 8080:80 & 8443:443.
+      # Alternatively, attach both containers to a shared Docker network (see below) and use its container name + ports 80 / 443.
+      - UPSTREAM_HOST=host.docker.internal
+      - UPSTREAM_HTTP_PORT=8080
+      - UPSTREAM_HTTPS_PORT=8443
+
+      # Password for the Web UI — change this before deploying (leave empty to disable login on trusted LANs)
+      - ADMIN_PASSWORD=changeme
+
+      # Initial defaults on first start (can be changed live anytime in the Web UI)
+      - DEFAULT_MODE=allowlist       # allowlist = allow selected countries only | blocklist = deny selected
+      - DEFAULT_COUNTRIES=GB         # Comma-separated ISO-3166-1 alpha-2 codes, e.g. GB or DE,AT,CH
+      - TZ=UTC
+    volumes:
+      - ./data:/data
+    # Optional (cleanest for public servers): attach to your reverse proxy's Docker network
+    # so your reverse proxy does not need to expose 8080 / 8443 on the host at all.
+    # networks:
+    #   - npm_default
+
+# networks:
+#   npm_default:
+#     external: true
