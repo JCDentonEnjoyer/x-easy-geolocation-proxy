@@ -28,8 +28,8 @@ services:
       - UPSTREAM_HTTP_PORT=8080
       - UPSTREAM_HTTPS_PORT=8443
 
-      # Password for the Web UI — change this before deploying (leave empty to disable login on trusted LANs)
-      - ADMIN_PASSWORD=changeme
+      # Password for the Web UI (change this before deploying; leave empty to disable login on trusted LANs)
+      - ADMIN_PASSWORD=changeme   # CHANGE THIS
 
       # Initial defaults on first start (can be changed live anytime in the Web UI)
       - DEFAULT_MODE=allowlist       # allowlist = allow selected countries only | blocklist = deny selected
