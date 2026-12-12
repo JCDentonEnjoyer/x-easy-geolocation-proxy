@@ -20,6 +20,7 @@ import (
 
 	"easy-geoblock-proxy/internal/config"
 	"easy-geoblock-proxy/internal/geoip"
+	"easy-geoblock-proxy/internal/security"
 	"easy-geoblock-proxy/internal/stats"
 )
 
@@ -927,5 +928,190 @@ func TestSecurity_StatsLogTruncationAndSanitization(t *testing.T) {
 	}
 	if strings.ContainsAny(entries[0].Host+entries[0].Path, "\r\n\x00") {
 		t.Fatalf("SECURITY FAILURE: control characters not stripped from log entry: %+v", entries[0])
+	}
+}
+
+func TestSecurity_AdditionalSecurityModulesEndToEnd(t *testing.T) {
+	dbFile := os.Getenv("TEST_GEOIP_DB")
+	if dbFile == "" {
+		t.Skip("TEST_GEOIP_DB not set")
+	}
+
+	var upstreamHits atomic.Int32
+	httpUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamHits.Add(1)
+		if r.URL.Path == "/missing" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("OK"))
+	}))
+	defer httpUpstream.Close()
+	hu, _ := url.Parse(httpUpstream.URL)
+	hPort, _ := strconv.Atoi(hu.Port())
+
+	tlsUpstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("TLS-OK"))
+	}))
+	defer tlsUpstream.Close()
+	tu, _ := url.Parse(tlsUpstream.URL)
+	tPort, _ := strconv.Atoi(tu.Port())
+
+	dir := t.TempDir()
+	// Pre-seed cached threat & Tor lists on disk for deterministic offline test
+	if err := os.WriteFile(filepath.Join(dir, "threat-ips.txt"), []byte("193.99.144.81\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "tor-exits.txt"), []byte("193.99.144.82\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfgMgr, _ := config.LoadOrCreate(filepath.Join(dir, "config.json"))
+	cfg := cfgMgr.Get()
+	cfg.Mode = config.ModeAllowlist
+	cfg.Countries = []string{"DE"}
+	cfg.AllowPrivateIPs = false
+	cfg.AllowUnknownCountry = false
+	cfg.BlockActionHTTP = config.BlockAction403
+	cfg.BlockDirectIP = true
+	cfg.BlockThreatIPs = true
+	cfg.BlockTorExits = true
+	cfg.AutoBanEnabled = true
+	cfg.AutoBanScanners = true
+	cfg.AutoBanErrors = true
+	cfg.AutoBanBurst = true
+	cfg.AutoBanErrorThreshold = 3
+	cfg.AutoBanBurstThreshold = 50
+	cfg.AutoBanWindowSec = 60
+	cfg.AutoBanDurationMin = 30
+	cfg.UpstreamHost = hu.Hostname()
+	cfg.UpstreamHTTPPort = hPort
+	cfg.UpstreamHTTPSPort = tPort
+	if _, err := cfgMgr.Update(cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	geoSvc := geoip.NewService(filepath.Join(dir, "geoip.mmdb"), dbFile)
+	st := stats.NewStore()
+	banner := security.NewAutoBanner()
+	threats := security.NewThreatService(dir)
+
+	hp := NewHTTPProxy(80, cfgMgr, geoSvc, st)
+	hp.SetSecurity(banner, threats)
+
+	// 1. Direct-IP Host header on Port 80 blocked even from allowed DE IP
+	directReq := httptest.NewRequest("GET", "http://1.2.3.4/home", nil)
+	directReq.Host = "1.2.3.4"
+	directReq.RemoteAddr = "193.99.144.80:11111"
+	rr := httptest.NewRecorder()
+	hp.ServeHTTP(rr, directReq)
+	if rr.Code != http.StatusForbidden {
+		t.Fatalf("expected direct-IP HTTP blocked (403), got %d", rr.Code)
+	}
+
+	// 2. Threat IP & Tor Exit IP blocked even when geolocating to allowed country DE
+	threatReq := httptest.NewRequest("GET", "http://app.example.com/", nil)
+	threatReq.RemoteAddr = "193.99.144.81:11111"
+	rr2 := httptest.NewRecorder()
+	hp.ServeHTTP(rr2, threatReq)
+	if rr2.Code != http.StatusForbidden {
+		t.Fatalf("expected threat IP blocked (403), got %d", rr2.Code)
+	}
+
+	torReq := httptest.NewRequest("GET", "http://app.example.com/", nil)
+	torReq.RemoteAddr = "193.99.144.82:11111"
+	rr3 := httptest.NewRecorder()
+	hp.ServeHTTP(rr3, torReq)
+	if rr3.Code != http.StatusForbidden {
+		t.Fatalf("expected Tor exit IP blocked (403), got %d", rr3.Code)
+	}
+
+	// 3. Scanner probe on Port 80 blocks immediately (never hits upstream) & bans IP across Port 80 AND Port 443 on 2nd hit
+	scannerIP := "193.99.144.80"
+	hitsBefore := upstreamHits.Load()
+	for _, probe := range []string{"/.env", "/console/@fs/proc/self/environ"} {
+		r := httptest.NewRequest("GET", "http://app.example.com"+probe, nil)
+		r.RequestURI = probe
+		r.RemoteAddr = scannerIP + ":22222"
+		rec := httptest.NewRecorder()
+		hp.ServeHTTP(rec, r)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("expected scanner probe %s blocked, got %d", probe, rec.Code)
+		}
+	}
+	if upstreamHits.Load() != hitsBefore {
+		t.Fatal("SECURITY FAILURE: HTTP scanner probe reached upstream!")
+	}
+
+	// Normal request on Port 80 from now-banned scannerIP is dropped/403
+	normalReq := httptest.NewRequest("GET", "http://app.example.com/ok", nil)
+	normalReq.RemoteAddr = scannerIP + ":22223"
+	recBanned := httptest.NewRecorder()
+	hp.ServeHTTP(recBanned, normalReq)
+	if recBanned.Code != http.StatusForbidden {
+		t.Fatalf("expected auto-banned IP blocked on normal HTTP path, got %d", recBanned.Code)
+	}
+
+	// Same auto-banned IP is ALSO blocked on Port 443!
+	rawLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln := &fakeRemoteListener{
+		Listener: rawLn,
+		remote:   &net.TCPAddr{IP: net.ParseIP(scannerIP), Port: 33333},
+	}
+	tp := NewTCPProxy(443, cfgMgr, geoSvc, st)
+	tp.SetSecurity(banner, threats)
+	go func() { _ = tp.Serve(ln) }()
+	defer tp.Close()
+
+	tlsClient := &http.Client{
+		Timeout: 2 * time.Second,
+		Transport: &http.Transport{
+			TLSClientConfig: &tls.Config{ServerName: "app.example.com", InsecureSkipVerify: true},
+		},
+	}
+	if _, err := tlsClient.Get("https://" + ln.Addr().String() + "/"); err == nil {
+		t.Fatal("SECURITY FAILURE: auto-banned IP was allowed through Port 443!")
+	}
+
+	// After unbanning scannerIP, Direct-IP TLS (no SNI) is STILL blocked on Port 443, while valid domain SNI succeeds!
+	banner.Unban(scannerIP)
+	noSNIClient := &http.Client{
+		Timeout: 2 * time.Second,
+		Transport: &http.Transport{
+			TLSClientConfig: &tls.Config{ServerName: "", InsecureSkipVerify: true},
+		},
+	}
+	if _, err := noSNIClient.Get("https://" + ln.Addr().String() + "/"); err == nil {
+		t.Fatal("SECURITY FAILURE: Direct-IP (no SNI) TLS connection bypassed BlockDirectIP on Port 443!")
+	}
+
+	respOK, err := tlsClient.Get("https://" + ln.Addr().String() + "/ok")
+	if err != nil || respOK.StatusCode != http.StatusOK {
+		t.Fatalf("expected unbanned DE client with valid SNI to succeed on Port 443, got resp=%v err=%v", respOK, err)
+	}
+	_ = respOK.Body.Close()
+
+	// 4. Repeated 404 errors on Port 80 trigger Auto-Ban at threshold=3
+	errIP := "193.99.144.85"
+	for i := 0; i < 3; i++ {
+		r := httptest.NewRequest("GET", "http://app.example.com/missing", nil)
+		r.RemoteAddr = errIP + ":44444"
+		rec := httptest.NewRecorder()
+		hp.ServeHTTP(rec, r)
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("404 probe #%d expected 404 from upstream, got %d", i+1, rec.Code)
+		}
+	}
+	rAfter := httptest.NewRequest("GET", "http://app.example.com/ok", nil)
+	rAfter.RemoteAddr = errIP + ":44445"
+	recAfter := httptest.NewRecorder()
+	hp.ServeHTTP(recAfter, rAfter)
+	if recAfter.Code != http.StatusForbidden {
+		t.Fatalf("expected IP to be auto-banned after 3x 404 errors, got %d", recAfter.Code)
 	}
 }

@@ -57,6 +57,10 @@
               <span>Host rules</span>
               <span id="host-rules-count" class="nav-badge">0</span>
             </button>
+            <button class="nav-item" data-tab="security" type="button">
+              <span>Additional security</span>
+              <span id="security-active-count" class="nav-badge">0/4</span>
+            </button>
             <button class="nav-item" data-tab="logs" type="button">
               <span>Live log</span>
             </button>
@@ -298,6 +302,165 @@
               </div>
             </section>
 
+            <!-- TAB 3: ADDITIONAL SECURITY -->
+            <section id="tab-security" class="tab-panel">
+              <div class="section">
+                <div class="section-head">
+                  <div>
+                    <h2>Additional security</h2>
+                    <div class="muted small">Optional extra protection layers on top of Geo-blocking. Private LAN IPs (when allowed) and your IP allowlist are always exempt.</div>
+                  </div>
+                  <div class="btn-group">
+                    <button id="sec-enable-all-btn" class="btn btn-primary btn-sm" type="button">Enable all</button>
+                    <button id="sec-disable-all-btn" class="btn btn-outline btn-sm" type="button">Disable all</button>
+                  </div>
+                </div>
+
+                <div class="toggle-list">
+                  <label class="toggle-row">
+                    <div>
+                      <div class="toggle-title">
+                        Block direct-IP access
+                        <span class="scope-tag scope-both">Port 80 &amp; 443</span>
+                      </div>
+                      <div class="muted small">Drops requests sent directly to your server's IP address instead of a real domain name (missing or IP-only HTTP <code>Host</code> on port 80, missing or IP-only TLS SNI on port 443). Stops mass internet scanners without affecting normal domain visitors or Let's Encrypt.</div>
+                    </div>
+                    <input type="checkbox" id="cfg-block-direct-ip">
+                  </label>
+                </div>
+              </div>
+
+              <div class="section">
+                <div class="section-head">
+                  <div>
+                    <h2>Known attacker IPs &amp; Tor exit nodes</h2>
+                    <div class="muted small">Blocks known malicious IPs even when they come from an allowed country.</div>
+                  </div>
+                  <span class="scope-tag scope-both">Port 80 &amp; 443</span>
+                </div>
+
+                <div class="toggle-list">
+                  <label class="toggle-row">
+                    <div>
+                      <div class="toggle-title">Block known attacker and botnet IPs</div>
+                      <div class="muted small">Uses <strong>Spamhaus DROP</strong> + <strong>IPsum Level 3</strong> with automatic fallback to <strong>CINS Army</strong> and <strong>FireHOL Level 1</strong>. Private and local IP ranges are always stripped for safety.</div>
+                    </div>
+                    <input type="checkbox" id="cfg-block-threat-ips">
+                  </label>
+
+                  <label class="toggle-row">
+                    <div>
+                      <div class="toggle-title">Block Tor exit nodes</div>
+                      <div class="muted small">Uses the official <strong>Tor Project</strong> exit list with automatic fallback mirrors.</div>
+                    </div>
+                    <input type="checkbox" id="cfg-block-tor-exits">
+                  </label>
+
+                  <label class="toggle-row">
+                    <div>
+                      <div class="toggle-title">Automatic daily list updates</div>
+                      <div class="muted small">Refreshes enabled threat and Tor lists automatically every 24 hours in the background and caches them in <code>/data</code>.</div>
+                    </div>
+                    <input type="checkbox" id="cfg-threat-auto">
+                  </label>
+                </div>
+
+                <div id="threat-status-box" class="geoip-meta mt-12">Threat lists are not loaded yet.</div>
+                <div class="mt-12">
+                  <button id="threat-update-btn" class="btn btn-outline btn-sm" type="button">Update threat lists now</button>
+                </div>
+              </div>
+
+              <div class="section">
+                <div class="section-head">
+                  <div>
+                    <h2>Auto-Ban (built-in Fail2Ban-light)</h2>
+                    <div class="muted small">Automatically issues temporary IP bans in memory without needing root or iptables access.</div>
+                  </div>
+                  <span class="scope-tag scope-http">Primarily Port 80</span>
+                </div>
+
+                <div class="explain-box">
+                  <strong>How Auto-Ban works on Port 80 vs. Port 443:</strong>
+                  <ul>
+                    <li><strong>Primarily Port 80 (HTTP):</strong> Scanner probe traps (<code>/.env</code>, <code>/.git/</code>, <code>/@fs/proc/...</code>, <code>/wp-login.php</code>, <code>/phpmyadmin</code>) and repeated HTTP error codes (<code>401</code>, <code>403</code>, <code>404</code>) are detected on <strong>Port 80</strong>, because Port 443 uses encrypted Layer-4 TLS passthrough so your reverse proxy keeps all SSL certificates.</li>
+                    <li><strong>Both Port 80 &amp; Port 443:</strong> Connection burst rate limiting protects <strong>both ports</strong>. Once an IP is temporarily banned (whether from scanning Port 80 or bursting connections), it is immediately blocked on <strong>both Port 80 and Port 443</strong> until the ban expires.</li>
+                    <li><strong>Safe by design:</strong> Let's Encrypt ACME HTTP-01 challenges, private LAN IPs (when enabled), and your IP allowlist are never auto-banned.</li>
+                  </ul>
+                </div>
+
+                <div class="toggle-list">
+                  <label class="toggle-row">
+                    <div>
+                      <div class="toggle-title">Enable Auto-Ban</div>
+                      <div class="muted small">Master switch for temporary automatic IP banning.</div>
+                    </div>
+                    <input type="checkbox" id="cfg-autoban-enabled">
+                  </label>
+                </div>
+
+                <div id="autoban-options" class="autoban-panel mt-12">
+                  <div class="toggle-list">
+                    <label class="toggle-row">
+                      <div>
+                        <div class="toggle-title">HTTP exploit &amp; scanner probe trap <span class="scope-tag scope-http">Port 80</span></div>
+                        <div class="muted small">Immediately drops requests to known exploit paths (<code>/.env</code>, <code>/.git/</code>, <code>/@fs/</code>, <code>/wp-login.php</code>, <code>/phpmyadmin</code>, etc.) and temporarily bans the IP across Port 80 &amp; 443 after 2 hits.</div>
+                      </div>
+                      <input type="checkbox" id="cfg-autoban-scanners">
+                    </label>
+
+                    <label class="toggle-row">
+                      <div>
+                        <div class="toggle-title">Repeated HTTP error spikes (401 / 403 / 404) <span class="scope-tag scope-http">Port 80</span></div>
+                        <div class="muted small">Temporarily bans an IP on Port 80 &amp; 443 if it triggers too many <code>401</code>, <code>403</code>, or <code>404</code> responses from your reverse proxy within the time window.</div>
+                      </div>
+                      <input type="checkbox" id="cfg-autoban-errors">
+                    </label>
+
+                    <label class="toggle-row">
+                      <div>
+                        <div class="toggle-title">Connection burst rate limit <span class="scope-tag scope-both">Port 80 &amp; 443</span></div>
+                        <div class="muted small">Temporarily bans an IP if it opens more new connections or requests than allowed within the time window.</div>
+                      </div>
+                      <input type="checkbox" id="cfg-autoban-burst">
+                    </label>
+                  </div>
+
+                  <div class="autoban-grid mt-12">
+                    <label class="field">
+                      <span>HTTP error threshold</span>
+                      <input id="cfg-autoban-error-thresh" type="number" min="1" max="10000" value="15">
+                    </label>
+                    <label class="field">
+                      <span>Burst limit / window</span>
+                      <input id="cfg-autoban-burst-thresh" type="number" min="5" max="100000" value="120">
+                    </label>
+                    <label class="field">
+                      <span>Time window (sec)</span>
+                      <input id="cfg-autoban-window" type="number" min="10" max="3600" value="60">
+                    </label>
+                    <label class="field">
+                      <span>Ban duration (min)</span>
+                      <input id="cfg-autoban-duration" type="number" min="1" max="43200" value="60">
+                    </label>
+                  </div>
+                </div>
+
+                <div class="mt-16">
+                  <div class="section-head">
+                    <div>
+                      <h3 class="subhead">Active temporary bans (<span id="active-bans-count">0</span>)</h3>
+                      <div class="muted small">Held in memory and automatically cleared when expired or on container restart.</div>
+                    </div>
+                    <button id="clear-bans-btn" class="btn btn-outline btn-sm hidden" type="button">Clear all bans</button>
+                  </div>
+                  <div id="active-bans-list" class="bans-list">
+                    <div class="muted small">No IPs are currently auto-banned.</div>
+                  </div>
+                </div>
+              </div>
+            </section>
+
             <!-- TAB 3: LIVE LOG -->
             <section id="tab-logs" class="tab-panel">
               <div class="section">
@@ -522,6 +685,7 @@
     <nav class="mobile-nav" aria-label="Mobile navigation">
       <button class="mobile-nav-btn active" data-tab="geoblock" type="button">Global</button>
       <button class="mobile-nav-btn" data-tab="hosts" type="button">Hosts <span id="host-rules-count-mobile" class="mobile-nav-count"></span></button>
+      <button class="mobile-nav-btn" data-tab="security" type="button">Security <span id="security-count-mobile" class="mobile-nav-count"></span></button>
       <button class="mobile-nav-btn" data-tab="logs" type="button">Log</button>
       <button class="mobile-nav-btn" data-tab="ips" type="button">IPs</button>
       <button class="mobile-nav-btn" data-tab="settings" type="button">System</button>

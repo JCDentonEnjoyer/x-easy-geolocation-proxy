@@ -16,6 +16,7 @@ import (
 	"easy-geoblock-proxy/internal/config"
 	"easy-geoblock-proxy/internal/geoip"
 	"easy-geoblock-proxy/internal/proxy"
+	"easy-geoblock-proxy/internal/security"
 	"easy-geoblock-proxy/internal/stats"
 	"easy-geoblock-proxy/internal/ui"
 )
@@ -74,18 +75,47 @@ func main() {
 		cfg.UpstreamHost, cfg.UpstreamHTTPPort, cfg.UpstreamHTTPSPort)
 
 	st := stats.NewStore()
-	httpProxy := proxy.NewHTTPProxy(httpPort, cfgMgr, geoSvc, st)
-	tcpProxy := proxy.NewTCPProxy(httpsPort, cfgMgr, geoSvc, st)
-	uiServer := ui.NewServer(uiPort, adminPassword, cfgMgr, geoSvc, st)
+	autoBanner := security.NewAutoBanner()
+	threatSvc := security.NewThreatService(dataDir)
+	tInfo := threatSvc.Info()
+	if tInfo.ThreatLoaded || tInfo.TorLoaded {
+		log.Printf("Cached threat lists loaded: attackers=%d IPs + %d CIDRs, tor_exits=%d",
+			tInfo.ThreatIPCount, tInfo.ThreatCIDRCount, tInfo.TorIPCount)
+	}
 
-	// Background weekly GeoIP auto-updater
+	httpProxy := proxy.NewHTTPProxy(httpPort, cfgMgr, geoSvc, st)
+	httpProxy.SetSecurity(autoBanner, threatSvc)
+	tcpProxy := proxy.NewTCPProxy(httpsPort, cfgMgr, geoSvc, st)
+	tcpProxy.SetSecurity(autoBanner, threatSvc)
+	uiServer := ui.NewServer(uiPort, adminPassword, cfgMgr, geoSvc, st)
+	uiServer.SetSecurity(autoBanner, threatSvc)
+
+	// Background initial threat-list bootstrap if enabled and not yet cached
+	if (cfg.BlockThreatIPs && !tInfo.ThreatLoaded) || (cfg.BlockTorExits && !tInfo.TorLoaded) {
+		needThreat := cfg.BlockThreatIPs && !tInfo.ThreatLoaded
+		needTor := cfg.BlockTorExits && !tInfo.TorLoaded
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+			defer cancel()
+			if info, err := threatSvc.Update(ctx, needThreat, needTor); err != nil {
+				log.Printf("[Security] Initial threat list download warning: %v", err)
+			} else {
+				log.Printf("[Security] Threat lists loaded: attackers=%d IPs + %d CIDRs (%s), tor_exits=%d (%s)",
+					info.ThreatIPCount, info.ThreatCIDRCount, info.ThreatSource, info.TorIPCount, info.TorSource)
+			}
+		}()
+	}
+
+	// Background weekly GeoIP + daily Threat/Tor list auto-updater
 	stopUpdater := make(chan struct{})
 	go func() {
-		ticker := time.NewTicker(7 * 24 * time.Hour)
-		defer ticker.Stop()
+		geoTicker := time.NewTicker(7 * 24 * time.Hour)
+		threatTicker := time.NewTicker(24 * time.Hour)
+		defer geoTicker.Stop()
+		defer threatTicker.Stop()
 		for {
 			select {
-			case <-ticker.C:
+			case <-geoTicker.C:
 				c := cfgMgr.Get()
 				if !c.GeoIPAutoUpdate {
 					continue
@@ -95,6 +125,19 @@ func main() {
 					log.Printf("[GeoIP] Weekly auto-update failed: %v", err)
 				} else {
 					log.Printf("[GeoIP] Weekly auto-update succeeded: %s (%s)", info.Source, info.BuildDate)
+				}
+				cancel()
+			case <-threatTicker.C:
+				c := cfgMgr.Get()
+				if !c.ThreatAutoUpdate || (!c.BlockThreatIPs && !c.BlockTorExits) {
+					continue
+				}
+				ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+				if info, err := threatSvc.Update(ctx, c.BlockThreatIPs, c.BlockTorExits); err != nil {
+					log.Printf("[Security] Daily threat list update warning: %v", err)
+				} else {
+					log.Printf("[Security] Daily threat list update succeeded: attackers=%d+%d, tor=%d",
+						info.ThreatIPCount, info.ThreatCIDRCount, info.TorIPCount)
 				}
 				cancel()
 			case <-stopUpdater:

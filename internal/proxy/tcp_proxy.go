@@ -12,6 +12,7 @@ import (
 
 	"easy-geoblock-proxy/internal/config"
 	"easy-geoblock-proxy/internal/geoip"
+	"easy-geoblock-proxy/internal/security"
 	"easy-geoblock-proxy/internal/stats"
 )
 
@@ -28,6 +29,8 @@ type TCPProxy struct {
 	cfgMgr   *config.Manager
 	geo      *geoip.Service
 	stats    *stats.Store
+	banner   *security.AutoBanner
+	threats  *security.ThreatService
 	port     int
 	connSem  chan struct{}
 	peekSem  chan struct{}
@@ -35,6 +38,12 @@ type TCPProxy struct {
 	mu       sync.Mutex
 	listener net.Listener
 	closed   bool
+}
+
+// SetSecurity attaches optional Auto-Ban and Threat/Tor list services to the HTTPS/TCP proxy.
+func (p *TCPProxy) SetSecurity(banner *security.AutoBanner, threats *security.ThreatService) {
+	p.banner = banner
+	p.threats = threats
 }
 
 // NewTCPProxy constructs a Layer 4 TCP/TLS passthrough proxy on listenPort with concurrency limits.
@@ -129,32 +138,57 @@ func (p *TCPProxy) handleConn(clientConn net.Conn) {
 	rules := p.cfgMgr.Rules()
 	clientAddr := parseRemoteAddr(clientConn.RemoteAddr())
 	lookup := p.geo.Lookup(clientAddr)
+	exempt := rules.IsExemptFromExtraSecurity(clientAddr)
+	abCfg := autoBanConfigFrom(rules.Config)
+
+	// 1. Pre-peek Additional Security checks (instant drop before reading TLS bytes)
+	if rules.Config.Enabled && !exempt {
+		if p.banner != nil && abCfg.Enabled {
+			if banned, _ := p.banner.IsBanned(clientAddr); banned {
+				p.recordTCPBlock(clientAddr, lookup.CountryCode, "", "auto_banned", "")
+				return
+			}
+			if abCfg.Burst && p.banner.RecordConnection(clientAddr, lookup.CountryCode, abCfg) {
+				p.recordTCPBlock(clientAddr, lookup.CountryCode, "", "auto_ban_burst", "")
+				return
+			}
+		}
+		if p.threats != nil && rules.Config.BlockThreatIPs && p.threats.IsThreatIP(clientAddr) {
+			p.recordTCPBlock(clientAddr, lookup.CountryCode, "", "threat_ip_blocked", "")
+			return
+		}
+		if p.threats != nil && rules.Config.BlockTorExits && p.threats.IsTorExit(clientAddr) {
+			p.recordTCPBlock(clientAddr, lookup.CountryCode, "", "tor_exit_blocked", "")
+			return
+		}
+	}
 
 	var peeked []byte
 	var hello ClientHelloInfo
 	var peekedAlready bool
 	var peekOK bool
 
-	// When per-host rules are active, inspect and reassemble the TLS ClientHello SNI before deciding.
-	if rules.HasActiveHostRules() {
+	// When per-host rules or Direct-IP blocking are active, inspect and reassemble the TLS ClientHello SNI before deciding.
+	needSNIPeek := rules.HasActiveHostRules() || (rules.Config.Enabled && rules.Config.BlockDirectIP && !exempt)
+	if needSNIPeek {
 		peeked, hello, peekOK = p.boundedPeek(clientConn, 2000*time.Millisecond)
 		peekedAlready = peekOK
 	}
 
-	// Fail-closed guard: when any active host rule would block this client, require a complete
+	// 2. Direct-IP Access Blocking on Port 443: drop missing SNI, incomplete/non-TLS, or literal IP SNI
+	if rules.Config.Enabled && rules.Config.BlockDirectIP && !exempt {
+		if !peekOK || !hello.Complete || config.IsLiteralIPHost(hello.SNI) {
+			p.recordTCPBlock(clientAddr, lookup.CountryCode, hello.SNI, "direct_ip_blocked", "")
+			return
+		}
+	}
+
+	// 3. Fail-closed guard: when any active host rule would block this client, require a complete
 	// TLS ClientHello with a valid SNI hostname so attackers cannot evade host rules via
 	// TCP/TLS fragmentation, oversized padding, peek-budget saturation, or SNI-less connections.
 	if rules.HasActiveHostRules() && rules.AnyHostRuleWouldBlock(clientAddr, lookup.CountryCode) {
 		if !peekOK || !hello.Complete || hello.SNI == "" {
-			p.stats.Record(stats.LogEntry{
-				Protocol:    "HTTPS",
-				Port:        p.port,
-				ClientIP:    clientAddr.String(),
-				CountryCode: lookup.CountryCode,
-				Host:        hello.SNI,
-				Action:      "blocked",
-				Reason:      "sni_required_blocked",
-			})
+			p.recordTCPBlock(clientAddr, lookup.CountryCode, hello.SNI, "sni_required_blocked", "")
 			return
 		}
 	}
@@ -213,6 +247,19 @@ func (p *TCPProxy) handleConn(clientConn net.Conn) {
 	})
 
 	p.pipeToUpstream(clientConn, peeked, rules.Config)
+}
+
+func (p *TCPProxy) recordTCPBlock(clientAddr netip.Addr, cc, sni, reason, matchedHost string) {
+	p.stats.Record(stats.LogEntry{
+		Protocol:    "HTTPS",
+		Port:        p.port,
+		ClientIP:    clientAddr.String(),
+		CountryCode: cc,
+		Host:        sni,
+		Action:      "blocked",
+		Reason:      reason,
+		MatchedHost: matchedHost,
+	})
 }
 
 func (p *TCPProxy) pipeToUpstream(clientConn net.Conn, peeked []byte, cfg config.Config) {

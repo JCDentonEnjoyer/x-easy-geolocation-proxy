@@ -59,6 +59,20 @@ type Config struct {
 	TrustProxyHeaders   bool       `json:"trust_proxy_headers"`
 	GeoIPAutoUpdate     bool       `json:"geoip_auto_update"`
 	GeoIPCustomURL      string     `json:"geoip_custom_url"`
+
+	// Additional Security (opt-in modules configurable in the "Additional security" tab)
+	BlockDirectIP         bool `json:"block_direct_ip"`
+	BlockThreatIPs        bool `json:"block_threat_ips"`
+	BlockTorExits         bool `json:"block_tor_exits"`
+	ThreatAutoUpdate      bool `json:"threat_auto_update"`
+	AutoBanEnabled        bool `json:"auto_ban_enabled"`
+	AutoBanScanners       bool `json:"auto_ban_scanners"`
+	AutoBanErrors         bool `json:"auto_ban_errors"`
+	AutoBanBurst          bool `json:"auto_ban_burst"`
+	AutoBanErrorThreshold int  `json:"auto_ban_error_threshold"`
+	AutoBanBurstThreshold int  `json:"auto_ban_burst_threshold"`
+	AutoBanWindowSec      int  `json:"auto_ban_window_sec"`
+	AutoBanDurationMin    int  `json:"auto_ban_duration_min"`
 }
 
 // CompiledHostRule is an immutable, compiled host-specific rule entry.
@@ -180,9 +194,21 @@ func DefaultConfig() Config {
 		UpstreamHTTPSPort:   httpsPort,
 		BlockActionHTTP:     BlockActionDrop,
 		ProxyProtocolHTTPS:  ProxyProtoOff,
-		TrustProxyHeaders:   false,
-		GeoIPAutoUpdate:     true,
-		GeoIPCustomURL:      strings.TrimSpace(os.Getenv("GEOIP_UPDATE_URL")),
+		TrustProxyHeaders:     false,
+		GeoIPAutoUpdate:       true,
+		GeoIPCustomURL:        strings.TrimSpace(os.Getenv("GEOIP_UPDATE_URL")),
+		BlockDirectIP:         false,
+		BlockThreatIPs:        false,
+		BlockTorExits:         false,
+		ThreatAutoUpdate:      true,
+		AutoBanEnabled:        false,
+		AutoBanScanners:       true,
+		AutoBanErrors:         true,
+		AutoBanBurst:          true,
+		AutoBanErrorThreshold: 15,
+		AutoBanBurstThreshold: 120,
+		AutoBanWindowSec:      60,
+		AutoBanDurationMin:    60,
 	}
 }
 
@@ -332,6 +358,31 @@ func Compile(cfg Config) (*CompiledRules, error) {
 		return nil, errors.New("geoip_custom_url must start with http:// or https://")
 	}
 
+	if cfg.AutoBanErrorThreshold == 0 {
+		cfg.AutoBanErrorThreshold = 15
+	}
+	if cfg.AutoBanErrorThreshold < 1 || cfg.AutoBanErrorThreshold > 10000 {
+		return nil, fmt.Errorf("invalid auto_ban_error_threshold: %d (must be 1..10000)", cfg.AutoBanErrorThreshold)
+	}
+	if cfg.AutoBanBurstThreshold == 0 {
+		cfg.AutoBanBurstThreshold = 120
+	}
+	if cfg.AutoBanBurstThreshold < 5 || cfg.AutoBanBurstThreshold > 100000 {
+		return nil, fmt.Errorf("invalid auto_ban_burst_threshold: %d (must be 5..100000)", cfg.AutoBanBurstThreshold)
+	}
+	if cfg.AutoBanWindowSec == 0 {
+		cfg.AutoBanWindowSec = 60
+	}
+	if cfg.AutoBanWindowSec < 10 || cfg.AutoBanWindowSec > 3600 {
+		return nil, fmt.Errorf("invalid auto_ban_window_sec: %d (must be 10..3600)", cfg.AutoBanWindowSec)
+	}
+	if cfg.AutoBanDurationMin == 0 {
+		cfg.AutoBanDurationMin = 60
+	}
+	if cfg.AutoBanDurationMin < 1 || cfg.AutoBanDurationMin > 43200 {
+		return nil, fmt.Errorf("invalid auto_ban_duration_min: %d (must be 1..43200)", cfg.AutoBanDurationMin)
+	}
+
 	cfg.Countries = normalizeCountries(cfg.Countries)
 	countrySet, err := buildCountrySet(cfg.Countries)
 	if err != nil {
@@ -470,6 +521,35 @@ func NormalizeHost(raw string) string {
 	}
 	h = strings.TrimRight(h, ".")
 	return h
+}
+
+// IsLiteralIPHost returns true when raw is empty or represents a bare IPv4/IPv6 address
+// (with or without port/brackets) rather than a DNS domain name.
+func IsLiteralIPHost(raw string) bool {
+	h := NormalizeHost(raw)
+	if h == "" {
+		return true
+	}
+	h = strings.TrimPrefix(strings.TrimSuffix(h, "]"), "[")
+	_, err := netip.ParseAddr(h)
+	return err == nil
+}
+
+// IsExemptFromExtraSecurity returns true if addr is explicitly allowlisted or (when AllowPrivateIPs is on)
+// a private/LAN address, so admins and local networks cannot be locked out by Auto-Ban, Direct-IP, or Threat feeds.
+func (r *CompiledRules) IsExemptFromExtraSecurity(addr netip.Addr) bool {
+	addr = addr.Unmap()
+	for _, p := range r.AllowedCIDRs {
+		if p.Contains(addr) {
+			return true
+		}
+	}
+	for _, p := range r.BlockedCIDRs {
+		if p.Contains(addr) {
+			return false
+		}
+	}
+	return r.Config.AllowPrivateIPs && IsPrivateIP(addr)
 }
 
 // AnyHostRuleWouldBlock returns true if at least one enabled per-host rule would deny

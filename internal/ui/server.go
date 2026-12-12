@@ -24,6 +24,7 @@ import (
 	"easy-geoblock-proxy/internal/config"
 	"easy-geoblock-proxy/internal/geoip"
 	"easy-geoblock-proxy/internal/proxy"
+	"easy-geoblock-proxy/internal/security"
 	"easy-geoblock-proxy/internal/stats"
 )
 
@@ -48,6 +49,8 @@ type Server struct {
 	cfgMgr        *config.Manager
 	geo           *geoip.Service
 	stats         *stats.Store
+	banner        *security.AutoBanner
+	threats       *security.ThreatService
 	httpServer    *http.Server
 
 	sessMu   sync.RWMutex
@@ -55,6 +58,12 @@ type Server struct {
 
 	rlMu     sync.Mutex
 	attempts map[string]*loginAttempt
+}
+
+// SetSecurity attaches optional Auto-Ban and Threat/Tor list services to the UI server.
+func (s *Server) SetSecurity(banner *security.AutoBanner, threats *security.ThreatService) {
+	s.banner = banner
+	s.threats = threats
 }
 
 // NewServer creates a new Web UI & API server.
@@ -85,6 +94,10 @@ func NewServer(port int, adminPassword string, cfgMgr *config.Manager, geo *geoi
 	mux.HandleFunc("GET /api/geoip/info", s.requireAuth(s.handleGeoIPInfo))
 	mux.HandleFunc("POST /api/geoip/update", s.requireAuth(s.handleGeoIPUpdate))
 	mux.HandleFunc("POST /api/geoip/upload", s.requireAuth(s.handleGeoIPUpload))
+	mux.HandleFunc("GET /api/security/status", s.requireAuth(s.handleSecurityStatus))
+	mux.HandleFunc("POST /api/security/unban", s.requireAuth(s.handleSecurityUnban))
+	mux.HandleFunc("POST /api/security/clear-bans", s.requireAuth(s.handleSecurityClearBans))
+	mux.HandleFunc("POST /api/security/update-threats", s.requireAuth(s.handleSecurityUpdateThreats))
 
 	subFS, err := fs.Sub(webFiles, "web")
 	if err != nil {
@@ -386,13 +399,94 @@ func (s *Server) handlePutConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	log.Printf("[UI] Configuration updated (enabled=%v, mode=%s, countries=%v, host_rules=%d, upstream=%s:%d/%d)",
 		updated.Enabled, updated.Mode, updated.Countries, len(updated.HostRules), updated.UpstreamHost, updated.UpstreamHTTPPort, updated.UpstreamHTTPSPort)
+
+	// Automatically fetch threat / Tor lists in background the first time they are enabled
+	if s.threats != nil {
+		info := s.threats.Info()
+		needThreat := updated.BlockThreatIPs && !info.ThreatLoaded
+		needTor := updated.BlockTorExits && !info.TorLoaded
+		if needThreat || needTor {
+			go func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+				defer cancel()
+				if _, uerr := s.threats.Update(ctx, needThreat, needTor); uerr != nil {
+					log.Printf("[Security] Background threat list bootstrap warning: %v", uerr)
+				}
+			}()
+		}
+	}
+
 	writeJSON(w, http.StatusOK, updated)
+}
+
+func (s *Server) securityStatusPayload() map[string]any {
+	bans := []security.BanEntry{}
+	if s.banner != nil {
+		bans = s.banner.ActiveBans()
+	}
+	var tInfo security.ThreatListInfo
+	if s.threats != nil {
+		tInfo = s.threats.Info()
+	}
+	return map[string]any{
+		"active_bans": bans,
+		"threats":     tInfo,
+	}
 }
 
 func (s *Server) handleGetStats(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
-		"summary": s.stats.Summary(),
-		"geoip":   s.geo.Info(),
+		"summary":  s.stats.Summary(),
+		"geoip":    s.geo.Info(),
+		"security": s.securityStatusPayload(),
+	})
+}
+
+func (s *Server) handleSecurityStatus(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.securityStatusPayload())
+}
+
+func (s *Server) handleSecurityUnban(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		IP string `json:"ip"`
+	}
+	if err := decodeJSON(r, &body); err != nil || strings.TrimSpace(body.IP) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Missing IP address"})
+		return
+	}
+	if s.banner != nil {
+		s.banner.Unban(body.IP)
+	}
+	writeJSON(w, http.StatusOK, s.securityStatusPayload())
+}
+
+func (s *Server) handleSecurityClearBans(w http.ResponseWriter, r *http.Request) {
+	if s.banner != nil {
+		s.banner.Clear()
+	}
+	writeJSON(w, http.StatusOK, s.securityStatusPayload())
+}
+
+func (s *Server) handleSecurityUpdateThreats(w http.ResponseWriter, r *http.Request) {
+	if s.threats == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "Threat service unavailable"})
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
+	defer cancel()
+	info, err := s.threats.Update(ctx, true, true)
+	if err != nil {
+		log.Printf("[Security] Manual threat list update finished with warning: %v", err)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"threats": info,
+			"warning": err.Error(),
+		})
+		return
+	}
+	log.Printf("[Security] Threat lists updated: attackers=%d+%d (%s), tor=%d (%s)",
+		info.ThreatIPCount, info.ThreatCIDRCount, info.ThreatSource, info.TorIPCount, info.TorSource)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"threats": info,
 	})
 }
 
@@ -461,6 +555,52 @@ func (s *Server) handleTestIP(w http.ResponseWriter, r *http.Request) {
 			"reason":       "letsencrypt_http01",
 		})
 		return
+	}
+
+	// Simulate Additional Security modules when enabled and client is not exempt
+	if rules.Config.Enabled && !rules.IsExemptFromExtraSecurity(addr) {
+		if s.banner != nil && rules.Config.AutoBanEnabled {
+			if banned, _ := s.banner.IsBanned(addr); banned {
+				writeJSON(w, http.StatusOK, map[string]any{
+					"ip": addr.String(), "host": config.NormalizeHost(req.Host), "is_private": config.IsPrivateIP(addr),
+					"country_code": lookup.CountryCode, "country_name": lookup.CountryName,
+					"allowed": false, "acme_bypass": false, "reason": "auto_banned",
+				})
+				return
+			}
+		}
+		if s.threats != nil && rules.Config.BlockThreatIPs && s.threats.IsThreatIP(addr) {
+			writeJSON(w, http.StatusOK, map[string]any{
+				"ip": addr.String(), "host": config.NormalizeHost(req.Host), "is_private": config.IsPrivateIP(addr),
+				"country_code": lookup.CountryCode, "country_name": lookup.CountryName,
+				"allowed": false, "acme_bypass": false, "reason": "threat_ip_blocked",
+			})
+			return
+		}
+		if s.threats != nil && rules.Config.BlockTorExits && s.threats.IsTorExit(addr) {
+			writeJSON(w, http.StatusOK, map[string]any{
+				"ip": addr.String(), "host": config.NormalizeHost(req.Host), "is_private": config.IsPrivateIP(addr),
+				"country_code": lookup.CountryCode, "country_name": lookup.CountryName,
+				"allowed": false, "acme_bypass": false, "reason": "tor_exit_blocked",
+			})
+			return
+		}
+		if rules.Config.BlockDirectIP && req.Host != "" && config.IsLiteralIPHost(req.Host) {
+			writeJSON(w, http.StatusOK, map[string]any{
+				"ip": addr.String(), "host": config.NormalizeHost(req.Host), "is_private": config.IsPrivateIP(addr),
+				"country_code": lookup.CountryCode, "country_name": lookup.CountryName,
+				"allowed": false, "acme_bypass": false, "reason": "direct_ip_blocked",
+			})
+			return
+		}
+		if rules.Config.AutoBanEnabled && rules.Config.AutoBanScanners && testPath != "" && security.IsHTTPScannerProbe(testPath, testPath) {
+			writeJSON(w, http.StatusOK, map[string]any{
+				"ip": addr.String(), "host": config.NormalizeHost(req.Host), "is_private": config.IsPrivateIP(addr),
+				"country_code": lookup.CountryCode, "country_name": lookup.CountryName,
+				"allowed": false, "acme_bypass": false, "reason": "scanner_probe_blocked",
+			})
+			return
+		}
 	}
 
 	decision := rules.EvaluateForHost(addr, lookup.CountryCode, req.Host)

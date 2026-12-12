@@ -964,6 +964,83 @@ input::placeholder {
 .tag-warn { background: var(--warn-wash); color: var(--warn); }
 .tag-muted { background: var(--band); color: var(--muted); }
 
+/* ── Additional Security Tab ────────────────────────────────────── */
+.scope-tag {
+  display: inline-block;
+  vertical-align: middle;
+  margin-left: 6px;
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-size: 0.7rem;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 2px;
+  white-space: nowrap;
+}
+
+.scope-both {
+  background: var(--taupe-wash);
+  color: var(--taupe-hi);
+  border: 1px solid var(--taupe);
+}
+
+.scope-http {
+  background: var(--warn-wash);
+  color: var(--warn);
+  border: 1px solid rgba(229, 175, 82, 0.45);
+}
+
+.autoban-panel {
+  padding: 14px 16px;
+  background: var(--input);
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  transition: opacity 0.15s;
+}
+
+.autoban-panel.is-disabled {
+  opacity: 0.52;
+}
+
+.autoban-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.subhead {
+  margin: 0;
+  font-size: 0.92rem;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.bans-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ban-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 9px 12px;
+  background: var(--input);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--danger);
+  border-radius: 3px;
+  font-size: 0.84rem;
+}
+
+.ban-row-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
 /* ── Live Log (Desktop Table + Responsive Mobile Cards) ─────────── */
 .log-toolbar {
   display: flex;
@@ -1424,6 +1501,10 @@ input::placeholder {
     grid-template-columns: 1fr;
   }
 
+  .autoban-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
   .country-grid {
     grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
   }
@@ -1494,7 +1575,7 @@ input::placeholder {
     right: 0;
     z-index: 50;
     display: grid;
-    grid-template-columns: repeat(5, 1fr);
+    grid-template-columns: repeat(6, 1fr);
     background: var(--rail);
     border-top: 1px solid var(--line-strong);
     padding-bottom: env(safe-area-inset-bottom);
@@ -1504,17 +1585,18 @@ input::placeholder {
     display: flex;
     align-items: center;
     justify-content: center;
-    gap: 4px;
+    gap: 3px;
     min-height: 54px;
-    padding: 6px 4px;
+    padding: 6px 2px;
     background: transparent;
     border: none;
     border-top: 2px solid transparent;
     color: var(--muted);
     font-family: inherit;
-    font-size: 0.76rem;
+    font-size: 0.71rem;
     font-weight: 500;
     cursor: pointer;
+    white-space: nowrap;
   }
 
   .mobile-nav-btn.active {

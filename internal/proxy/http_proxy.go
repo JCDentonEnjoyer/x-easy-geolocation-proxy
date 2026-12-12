@@ -14,6 +14,7 @@ import (
 
 	"easy-geoblock-proxy/internal/config"
 	"easy-geoblock-proxy/internal/geoip"
+	"easy-geoblock-proxy/internal/security"
 	"easy-geoblock-proxy/internal/stats"
 )
 
@@ -28,10 +29,31 @@ type HTTPProxy struct {
 	cfgMgr    *config.Manager
 	geo       *geoip.Service
 	stats     *stats.Store
+	banner    *security.AutoBanner
+	threats   *security.ThreatService
 	port      int
 	maxConns  int
 	transport *http.Transport
 	server    *http.Server
+}
+
+// SetSecurity attaches optional Auto-Ban and Threat/Tor list services to the HTTP proxy.
+func (p *HTTPProxy) SetSecurity(banner *security.AutoBanner, threats *security.ThreatService) {
+	p.banner = banner
+	p.threats = threats
+}
+
+func autoBanConfigFrom(cfg config.Config) security.AutoBanSettings {
+	return security.AutoBanSettings{
+		Enabled:        cfg.AutoBanEnabled,
+		Scanners:       cfg.AutoBanScanners,
+		Errors:         cfg.AutoBanErrors,
+		Burst:          cfg.AutoBanBurst,
+		ErrorThreshold: cfg.AutoBanErrorThreshold,
+		BurstThreshold: cfg.AutoBanBurstThreshold,
+		WindowSec:      cfg.AutoBanWindowSec,
+		DurationMin:    cfg.AutoBanDurationMin,
+	}
 }
 
 // NewHTTPProxy constructs an HTTP reverse proxy on listenPort.
@@ -134,45 +156,65 @@ func (p *HTTPProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		r.Body = http.NoBody
 		r.ContentLength = 0
 		r.Header = sanitizeACMEHeaders(r.Header)
-		p.forward(w, r, rules.Config, clientAddr)
+		p.forward(w, r, rules.Config, clientAddr, nil)
 		return
 	}
 
-	// 2. Fail-closed guard for HTTP/1.0 requests omitting Host when any host rule would block this client
+	exempt := rules.IsExemptFromExtraSecurity(clientAddr)
+	abCfg := autoBanConfigFrom(rules.Config)
+
+	// 2. Additional Security modules (when proxy is enabled and IP is not explicitly allowlisted / private LAN)
+	if rules.Config.Enabled && !exempt {
+		if p.banner != nil && abCfg.Enabled {
+			if banned, _ := p.banner.IsBanned(clientAddr); banned {
+				p.recordAndRejectHTTP(w, r, rules.Config, clientAddr, lookup.CountryCode, "auto_banned", "")
+				return
+			}
+			if abCfg.Burst && p.banner.RecordConnection(clientAddr, lookup.CountryCode, abCfg) {
+				p.recordAndRejectHTTP(w, r, rules.Config, clientAddr, lookup.CountryCode, "auto_ban_burst", "")
+				return
+			}
+		}
+		if p.threats != nil && rules.Config.BlockThreatIPs && p.threats.IsThreatIP(clientAddr) {
+			p.recordAndRejectHTTP(w, r, rules.Config, clientAddr, lookup.CountryCode, "threat_ip_blocked", "")
+			return
+		}
+		if p.threats != nil && rules.Config.BlockTorExits && p.threats.IsTorExit(clientAddr) {
+			p.recordAndRejectHTTP(w, r, rules.Config, clientAddr, lookup.CountryCode, "tor_exit_blocked", "")
+			return
+		}
+		if rules.Config.BlockDirectIP && config.IsLiteralIPHost(r.Host) {
+			p.recordAndRejectHTTP(w, r, rules.Config, clientAddr, lookup.CountryCode, "direct_ip_blocked", "")
+			return
+		}
+	}
+
+	// 3. Fail-closed guard for HTTP/1.0 requests omitting Host when any host rule would block this client
 	if strings.TrimSpace(r.Host) == "" && rules.HasActiveHostRules() && rules.AnyHostRuleWouldBlock(clientAddr, lookup.CountryCode) {
-		p.stats.Record(stats.LogEntry{
-			Protocol:    "HTTP",
-			Port:        p.port,
-			ClientIP:    clientAddr.String(),
-			CountryCode: lookup.CountryCode,
-			Host:        r.Host,
-			Path:        r.URL.Path,
-			Action:      "blocked",
-			Reason:      "host_required_blocked",
-		})
-		p.rejectHTTP(w, rules.Config)
+		p.recordAndRejectHTTP(w, r, rules.Config, clientAddr, lookup.CountryCode, "host_required_blocked", "")
 		return
 	}
 
-	// 3. Evaluate GeoIP, IP, and per-host rules
+	// 4. Evaluate GeoIP, IP, and per-host rules
 	decision := rules.EvaluateForHost(clientAddr, lookup.CountryCode, r.Host)
 	if !decision.Allowed {
-		p.stats.Record(stats.LogEntry{
-			Protocol:    "HTTP",
-			Port:        p.port,
-			ClientIP:    clientAddr.String(),
-			CountryCode: lookup.CountryCode,
-			Host:        r.Host,
-			Path:        r.URL.Path,
-			Action:      "blocked",
-			Reason:      decision.Reason,
-			MatchedHost: decision.MatchedHost,
-		})
-		p.rejectHTTP(w, rules.Config)
+		p.recordAndRejectHTTP(w, r, rules.Config, clientAddr, lookup.CountryCode, decision.Reason, decision.MatchedHost)
 		return
 	}
 
-	// 4. Allowed -> Forward to upstream reverse proxy
+	// 5. Port 80 HTTP exploit/scanner trap (runs before forwarding so probes never reach upstream)
+	if rules.Config.Enabled && !exempt && p.banner != nil && abCfg.Enabled && abCfg.Scanners {
+		if security.IsHTTPScannerProbe(r.URL.Path, r.RequestURI) {
+			reason := "scanner_probe_blocked"
+			if p.banner.RecordScannerHit(clientAddr, lookup.CountryCode, abCfg) {
+				reason = "auto_ban_scanner"
+			}
+			p.recordAndRejectHTTP(w, r, rules.Config, clientAddr, lookup.CountryCode, reason, "")
+			return
+		}
+	}
+
+	// 6. Allowed -> Forward to upstream reverse proxy (with optional 401/403/404 Auto-Ban tracking)
 	p.stats.Record(stats.LogEntry{
 		Protocol:    "HTTP",
 		Port:        p.port,
@@ -185,7 +227,31 @@ func (p *HTTPProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		MatchedHost: decision.MatchedHost,
 	})
 
-	p.forward(w, r, rules.Config, clientAddr)
+	var onStatus func(int)
+	if rules.Config.Enabled && !exempt && p.banner != nil && abCfg.Enabled && abCfg.Errors {
+		onStatus = func(code int) {
+			if code == http.StatusUnauthorized || code == http.StatusForbidden || code == http.StatusNotFound {
+				p.banner.RecordHTTPError(clientAddr, lookup.CountryCode, abCfg)
+			}
+		}
+	}
+
+	p.forward(w, r, rules.Config, clientAddr, onStatus)
+}
+
+func (p *HTTPProxy) recordAndRejectHTTP(w http.ResponseWriter, r *http.Request, cfg config.Config, clientAddr netip.Addr, cc, reason, matchedHost string) {
+	p.stats.Record(stats.LogEntry{
+		Protocol:    "HTTP",
+		Port:        p.port,
+		ClientIP:    clientAddr.String(),
+		CountryCode: cc,
+		Host:        r.Host,
+		Path:        r.URL.Path,
+		Action:      "blocked",
+		Reason:      reason,
+		MatchedHost: matchedHost,
+	})
+	p.rejectHTTP(w, cfg)
 }
 
 func (p *HTTPProxy) rejectHTTP(w http.ResponseWriter, cfg config.Config) {
@@ -216,12 +282,18 @@ func sanitizeACMEHeaders(in http.Header) http.Header {
 	return out
 }
 
-func (p *HTTPProxy) forward(w http.ResponseWriter, r *http.Request, cfg config.Config, clientAddr netip.Addr) {
+func (p *HTTPProxy) forward(w http.ResponseWriter, r *http.Request, cfg config.Config, clientAddr netip.Addr, onStatus func(int)) {
 	upstreamAddr := net.JoinHostPort(cfg.UpstreamHost, strconv.Itoa(cfg.UpstreamHTTPPort))
 	origHost := r.Host
 
 	rp := &httputil.ReverseProxy{
 		Transport: p.transport,
+		ModifyResponse: func(resp *http.Response) error {
+			if onStatus != nil && resp != nil {
+				onStatus(resp.StatusCode)
+			}
+			return nil
+		},
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.Out.URL.Scheme = "http"
 			pr.Out.URL.Host = upstreamAddr

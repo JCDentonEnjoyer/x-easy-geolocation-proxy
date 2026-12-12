@@ -31,6 +31,14 @@
     unknown_blocked: "Unknown country (blocked)",
     sni_required_blocked: "Missing or incomplete TLS SNI (blocked)",
     host_required_blocked: "Missing HTTP Host header (blocked)",
+    direct_ip_blocked: "Direct-IP access blocked",
+    threat_ip_blocked: "Known attacker IP list",
+    tor_exit_blocked: "Tor exit node",
+    scanner_probe_blocked: "HTTP scanner probe blocked",
+    auto_banned: "Temporarily auto-banned",
+    auto_ban_scanner: "Auto-ban (HTTP scanner probe)",
+    auto_ban_errors: "Auto-ban (HTTP error spike)",
+    auto_ban_burst: "Auto-ban (connection burst)",
     letsencrypt_http01: "Let's Encrypt HTTP-01",
     letsencrypt_tls_alpn: "Let's Encrypt TLS-ALPN-01"
   };
@@ -220,6 +228,28 @@
     $("#cfg-geoip-auto").checked = cfg.geoip_auto_update;
     $("#cfg-geoip-url").value = cfg.geoip_custom_url || "";
 
+    // Additional security tab fields & active count badge
+    $("#cfg-block-direct-ip").checked = Boolean(cfg.block_direct_ip);
+    $("#cfg-block-threat-ips").checked = Boolean(cfg.block_threat_ips);
+    $("#cfg-block-tor-exits").checked = Boolean(cfg.block_tor_exits);
+    $("#cfg-threat-auto").checked = cfg.threat_auto_update !== false;
+    $("#cfg-autoban-enabled").checked = Boolean(cfg.auto_ban_enabled);
+    $("#cfg-autoban-scanners").checked = cfg.auto_ban_scanners !== false;
+    $("#cfg-autoban-errors").checked = cfg.auto_ban_errors !== false;
+    $("#cfg-autoban-burst").checked = cfg.auto_ban_burst !== false;
+    $("#cfg-autoban-error-thresh").value = cfg.auto_ban_error_threshold || 15;
+    $("#cfg-autoban-burst-thresh").value = cfg.auto_ban_burst_threshold || 120;
+    $("#cfg-autoban-window").value = cfg.auto_ban_window_sec || 60;
+    $("#cfg-autoban-duration").value = cfg.auto_ban_duration_min || 60;
+    $("#autoban-options").classList.toggle("is-disabled", !cfg.auto_ban_enabled);
+
+    const activeSec = [cfg.block_direct_ip, cfg.block_threat_ips, cfg.block_tor_exits, cfg.auto_ban_enabled].filter(Boolean).length;
+    $("#security-active-count").textContent = `${activeSec}/4`;
+    const mobileSecCount = $("#security-count-mobile");
+    if (mobileSecCount) {
+      mobileSecCount.textContent = activeSec > 0 ? String(activeSec) : "";
+    }
+
     updateSaveBar();
     if (latestLogEntries.length) renderLogs();
   }
@@ -348,6 +378,66 @@
       <div><div class="muted small">Build date</div><div class="mono">${esc(info.build_date || "–")}</div></div>
       <div><div class="muted small">Size</div><div class="mono">${mb} MB</div></div>
     `;
+  }
+
+  function formatRemaining(sec) {
+    if (sec >= 3600) {
+      const h = Math.floor(sec / 3600);
+      const m = Math.floor((sec % 3600) / 60);
+      return `${h}h ${m}m left`;
+    }
+    if (sec >= 60) return `${Math.ceil(sec / 60)}m left`;
+    return `${sec}s left`;
+  }
+
+  function renderSecurityStatus(sec) {
+    if (!sec) return;
+    const t = sec.threats || {};
+    const box = $("#threat-status-box");
+    const attackerText = t.threat_loaded
+      ? `<span class="text-ok text-strong">${t.threat_ip_count.toLocaleString("en-US")} IPs + ${t.threat_cidr_count.toLocaleString("en-US")} CIDRs</span>`
+      : t.threat_error
+      ? `<span class="text-danger">${esc(t.threat_error)}</span>`
+      : `<span class="muted">Not loaded yet</span>`;
+    const torText = t.tor_loaded
+      ? `<span class="text-ok text-strong">${t.tor_ip_count.toLocaleString("en-US")} exit nodes</span>`
+      : t.tor_error
+      ? `<span class="text-danger">${esc(t.tor_error)}</span>`
+      : `<span class="muted">Not loaded yet</span>`;
+    const updatedRaw = t.threat_updated_at || t.tor_updated_at || "";
+    const updatedText = updatedRaw ? new Date(updatedRaw).toLocaleString("en-GB", { hour12: false }) : "–";
+    const sourceText = [t.threat_source, t.tor_source].filter(Boolean).join(" · ") || "Downloaded on enable or manual update";
+
+    box.innerHTML = `
+      <div><div class="muted small">Known attackers</div><div class="mono">${attackerText}</div></div>
+      <div><div class="muted small">Tor exit nodes</div><div class="mono">${torText}</div></div>
+      <div><div class="muted small">Active feeds</div><div>${esc(sourceText)}</div></div>
+      <div><div class="muted small">Last updated</div><div class="mono">${esc(updatedText)}</div></div>
+    `;
+
+    const bans = sec.active_bans || [];
+    $("#active-bans-count").textContent = String(bans.length);
+    $("#clear-bans-btn").classList.toggle("hidden", bans.length === 0);
+    const list = $("#active-bans-list");
+    if (!bans.length) {
+      list.innerHTML = `<div class="muted small">No IPs are currently auto-banned.</div>`;
+      return;
+    }
+    list.innerHTML = bans
+      .map((b) => {
+        const cc = b.country_code ? `<span class="mini-code">${esc(b.country_code)}</span>` : "";
+        const reason = REASON_LABELS[b.reason] || b.reason;
+        return `<div class="ban-row">
+          <div class="ban-row-left">
+            <code>${esc(b.ip)}</code>
+            ${cc}
+            <span class="muted">${esc(reason)}</span>
+            <span class="mono small text-danger">${esc(formatRemaining(b.remaining_sec))}</span>
+          </div>
+          <button class="btn btn-outline btn-sm" type="button" data-unban-ip="${esc(b.ip)}">Unban</button>
+        </div>`;
+      })
+      .join("");
   }
 
   async function loadConfig() {
@@ -516,6 +606,7 @@
       }
 
       renderGeoIPInfo(statsRes.geoip);
+      renderSecurityStatus(statsRes.security);
 
       const topBar = $("#top-countries-bar");
       if (s.top_blocked && s.top_blocked.length) {
@@ -774,6 +865,83 @@
     $("#cfg-trust-headers").addEventListener("change", (e) => { draftConfig.trust_proxy_headers = e.target.checked; updateSaveBar(); });
     $("#cfg-geoip-auto").addEventListener("change", (e) => { draftConfig.geoip_auto_update = e.target.checked; updateSaveBar(); });
     $("#cfg-geoip-url").addEventListener("input", (e) => { draftConfig.geoip_custom_url = e.target.value.trim(); updateSaveBar(); });
+
+    // Additional Security controls + Enable all / Disable all
+    const setAllAdditionalSecurity = (enabled) => {
+      draftConfig.block_direct_ip = enabled;
+      draftConfig.block_threat_ips = enabled;
+      draftConfig.block_tor_exits = enabled;
+      draftConfig.auto_ban_enabled = enabled;
+      if (enabled) {
+        draftConfig.threat_auto_update = true;
+        draftConfig.auto_ban_scanners = true;
+        draftConfig.auto_ban_errors = true;
+        draftConfig.auto_ban_burst = true;
+      }
+      renderConfig();
+    };
+    $("#sec-enable-all-btn").addEventListener("click", () => setAllAdditionalSecurity(true));
+    $("#sec-disable-all-btn").addEventListener("click", () => setAllAdditionalSecurity(false));
+
+    $("#cfg-block-direct-ip").addEventListener("change", (e) => { draftConfig.block_direct_ip = e.target.checked; renderConfig(); });
+    $("#cfg-block-threat-ips").addEventListener("change", (e) => { draftConfig.block_threat_ips = e.target.checked; renderConfig(); });
+    $("#cfg-block-tor-exits").addEventListener("change", (e) => { draftConfig.block_tor_exits = e.target.checked; renderConfig(); });
+    $("#cfg-threat-auto").addEventListener("change", (e) => { draftConfig.threat_auto_update = e.target.checked; updateSaveBar(); });
+    $("#cfg-autoban-enabled").addEventListener("change", (e) => { draftConfig.auto_ban_enabled = e.target.checked; renderConfig(); });
+    $("#cfg-autoban-scanners").addEventListener("change", (e) => { draftConfig.auto_ban_scanners = e.target.checked; updateSaveBar(); });
+    $("#cfg-autoban-errors").addEventListener("change", (e) => { draftConfig.auto_ban_errors = e.target.checked; updateSaveBar(); });
+    $("#cfg-autoban-burst").addEventListener("change", (e) => { draftConfig.auto_ban_burst = e.target.checked; updateSaveBar(); });
+    $("#cfg-autoban-error-thresh").addEventListener("input", (e) => { draftConfig.auto_ban_error_threshold = Number(e.target.value) || 15; updateSaveBar(); });
+    $("#cfg-autoban-burst-thresh").addEventListener("input", (e) => { draftConfig.auto_ban_burst_threshold = Number(e.target.value) || 120; updateSaveBar(); });
+    $("#cfg-autoban-window").addEventListener("input", (e) => { draftConfig.auto_ban_window_sec = Number(e.target.value) || 60; updateSaveBar(); });
+    $("#cfg-autoban-duration").addEventListener("input", (e) => { draftConfig.auto_ban_duration_min = Number(e.target.value) || 60; updateSaveBar(); });
+
+    $("#threat-update-btn").addEventListener("click", async () => {
+      const btn = $("#threat-update-btn");
+      btn.disabled = true;
+      btn.textContent = "Updating lists…";
+      try {
+        const res = await api("/api/security/update-threats", { method: "POST" });
+        const cur = await api("/api/security/status");
+        renderSecurityStatus(cur);
+        if (res.warning) {
+          showToast("Updated with warning: " + res.warning, "error");
+        } else {
+          showToast("Threat and Tor lists updated", "ok");
+        }
+      } catch (err) {
+        showToast(err.message, "error");
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "Update threat lists now";
+      }
+    });
+
+    $("#active-bans-list").addEventListener("click", async (ev) => {
+      const btn = ev.target.closest("[data-unban-ip]");
+      if (!btn) return;
+      const ip = btn.dataset.unbanIp;
+      try {
+        const res = await api("/api/security/unban", {
+          method: "POST",
+          body: JSON.stringify({ ip })
+        });
+        renderSecurityStatus(res);
+        showToast(`Unbanned ${ip}`, "ok");
+      } catch (err) {
+        showToast(err.message, "error");
+      }
+    });
+
+    $("#clear-bans-btn").addEventListener("click", async () => {
+      try {
+        const res = await api("/api/security/clear-bans", { method: "POST" });
+        renderSecurityStatus(res);
+        showToast("All temporary bans cleared", "ok");
+      } catch (err) {
+        showToast(err.message, "error");
+      }
+    });
 
     const runIPTest = async (overrideIP = null, overrideHost = null, overridePath = null) => {
       const ip = overrideIP !== null ? overrideIP : $("#test-ip-input").value.trim();
