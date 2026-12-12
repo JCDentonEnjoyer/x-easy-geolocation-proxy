@@ -29,6 +29,9 @@
 - **A good coarse first layer of protection:** Geo-blocking does not replace strong passwords, updates, or firewall rules, but if your services are only used from certain countries, blocking the rest of the world cuts out a huge amount of automated scanners, bots, and exploit probes before they ever reach your reverse proxy.
 - **Optional additional security features:** Beyond country filtering, the Web UI includes an optional **Additional security** section with direct-IP access blocking, auto-updating known attacker and Tor exit IP lists, and a built-in Fail2Ban-light Auto-Ban.
 
+> [!NOTE]
+> Treat this tool as an additional traffic filter, not a complete security solution. Always continue following proper security best practices for your server and web apps (strong authentication, regular updates, hardened firewall rules, least privilege, and backups).
+
 ### Why this exists
 
 This tool was built mainly for **VPS servers**, since most VPS provider firewalls do not offer geo-blocking at all. The goal is to protect web apps running on a VPS with simple, reliable geo-blocking.
