@@ -27,6 +27,7 @@
 - **Let's Encrypt keeps working:** HTTP-01 challenges (`/.well-known/acme-challenge/<token>`) automatically bypass Geo-blocking so certificate issuance and renewals keep working reliably. HTTPS uses Layer-4 TLS passthrough, so your reverse proxy keeps full ownership of all SSL certificates.
 - **Built to be easy to use:** Start the container, open the Web UI on port `8181`, pick the countries you want to allow or block, and you are done. No accounts, no API keys, and no manual config editing required.
 - **A good coarse first layer of protection:** Geo-blocking does not replace strong passwords, updates, or firewall rules, but if your services are only used from certain countries, blocking the rest of the world cuts out a huge amount of automated scanners, bots, and exploit probes before they ever reach your reverse proxy.
+- **Optional additional security features:** Beyond country filtering, the Web UI includes an optional **Additional security** section with direct-IP access blocking, auto-updating known attacker and Tor exit IP lists, and a built-in Fail2Ban-light Auto-Ban.
 
 ### Why this exists
 
@@ -162,10 +163,11 @@ Once the container is running, follow these quick steps to finish setup:
 
 1. **Open the Web UI** in your browser at `http://<YOUR-SERVER-IP>:8181` and sign in with the `ADMIN_PASSWORD` you set.
 2. **Set your countries:** Under **Global rules**, you can leave **Default policy mode** on **Allowlist**, pick the countries you want to allow (for example via the quick presets or search box), and click **Save changes**.
-3. **Add optional exceptions:** If needed, open **Host rules** to create custom country rules for specific domains (such as `webapp.domain.com` or `*.example.com`), open **IP lists** to permanently allow or block specific IP addresses or CIDRs, or open **Additional security** to enable optional extras (direct-IP blocking, known attacker/Tor lists, and built-in Auto-Ban).
+3. **Add optional exceptions:** If needed, open **Host rules** to create custom country rules for specific domains (such as `webapp.domain.com` or `*.example.com`), or open **IP lists** to permanently allow or block specific IP addresses or CIDRs.
 4. **Update the GeoIP database once:** Open **System** and click **Update database** to make sure you are running the latest GeoIP data.
 5. **Switch your ports:** Move your reverse proxy off `80` and `443` (to `8080:80` and `8443:443`, or onto a shared Docker network), verify both ports with **Test upstream connectivity**, then uncomment `80:80` and `443:443` in your X-Easy Geoblocking Proxy stack and redeploy.
 6. **Test it:** Try **Test a rule** in the Web UI, open one of your web apps (ideally also once via mobile data or a VPN from another country), and check the **Live log** tab to see allowed and blocked traffic in real time.
+7. **Optional additional security:** Open the **Additional security** tab if you want to turn on extra protections (direct-IP access blocking, known attacker and Tor exit IP lists, and built-in Auto-Ban). You can toggle them individually or use **Enable all** / **Disable all**.
 
 ---
 

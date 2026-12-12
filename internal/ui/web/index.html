@@ -59,7 +59,6 @@
             </button>
             <button class="nav-item" data-tab="security" type="button">
               <span>Additional security</span>
-              <span id="security-active-count" class="nav-badge">0/4</span>
             </button>
             <button class="nav-item" data-tab="logs" type="button">
               <span>Live log</span>
@@ -315,15 +314,22 @@
                     <button id="sec-disable-all-btn" class="btn btn-outline btn-sm" type="button">Disable all</button>
                   </div>
                 </div>
+              </div>
+
+              <div class="section">
+                <div class="section-head">
+                  <div>
+                    <h2>Direct-IP access blocking</h2>
+                    <div class="muted small">Stops mass internet scanners targeting your server IP directly.</div>
+                  </div>
+                  <span class="scope-tag scope-both">Port 80 &amp; 443</span>
+                </div>
 
                 <div class="toggle-list">
                   <label class="toggle-row">
                     <div>
-                      <div class="toggle-title">
-                        Block direct-IP access
-                        <span class="scope-tag scope-both">Port 80 &amp; 443</span>
-                      </div>
-                      <div class="muted small">Drops requests sent directly to your server's IP address instead of a real domain name (missing or IP-only HTTP <code>Host</code> on port 80, missing or IP-only TLS SNI on port 443). Stops mass internet scanners without affecting normal domain visitors or Let's Encrypt.</div>
+                      <div class="toggle-title">Block direct-IP access</div>
+                      <div class="muted small">Drops requests sent directly to your server's IP address instead of a real domain name (missing or IP-only HTTP <code>Host</code> on port 80, missing or IP-only TLS SNI on port 443). Does not affect normal domain visitors or Let's Encrypt.</div>
                     </div>
                     <input type="checkbox" id="cfg-block-direct-ip">
                   </label>
@@ -685,7 +691,7 @@
     <nav class="mobile-nav" aria-label="Mobile navigation">
       <button class="mobile-nav-btn active" data-tab="geoblock" type="button">Global</button>
       <button class="mobile-nav-btn" data-tab="hosts" type="button">Hosts <span id="host-rules-count-mobile" class="mobile-nav-count"></span></button>
-      <button class="mobile-nav-btn" data-tab="security" type="button">Security <span id="security-count-mobile" class="mobile-nav-count"></span></button>
+      <button class="mobile-nav-btn" data-tab="security" type="button">Security</button>
       <button class="mobile-nav-btn" data-tab="logs" type="button">Log</button>
       <button class="mobile-nav-btn" data-tab="ips" type="button">IPs</button>
       <button class="mobile-nav-btn" data-tab="settings" type="button">System</button>

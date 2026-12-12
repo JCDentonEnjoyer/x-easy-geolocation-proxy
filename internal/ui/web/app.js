@@ -243,13 +243,6 @@
     $("#cfg-autoban-duration").value = cfg.auto_ban_duration_min || 60;
     $("#autoban-options").classList.toggle("is-disabled", !cfg.auto_ban_enabled);
 
-    const activeSec = [cfg.block_direct_ip, cfg.block_threat_ips, cfg.block_tor_exits, cfg.auto_ban_enabled].filter(Boolean).length;
-    $("#security-active-count").textContent = `${activeSec}/4`;
-    const mobileSecCount = $("#security-count-mobile");
-    if (mobileSecCount) {
-      mobileSecCount.textContent = activeSec > 0 ? String(activeSec) : "";
-    }
-
     updateSaveBar();
     if (latestLogEntries.length) renderLogs();
   }
